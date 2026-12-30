@@ -1,5 +1,13 @@
 package de.wachtl.scan
 
+import de.wachtl.scan.easysmart.EasySmart
+import de.wachtl.scan.easysmart.PortFinder
+import de.wachtl.scan.scan.SnmpAuth
+import de.wachtl.scan.unifi.Unifi
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import android.app.Application
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
@@ -77,8 +85,31 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     val selectedIp: StateFlow<String?> = _selectedIp.asStateFlow()
 
     /** Eigene SNMP-Community je Gerät (IP → Community). Nur im Speicher. */
-    private val _deviceCommunities = MutableStateFlow<Map<String, String>>(emptyMap())
-    val deviceCommunities: StateFlow<Map<String, String>> = _deviceCommunities.asStateFlow()
+    /** Zugang je Gerät: v2c-Community oder v3-Benutzer, nur für dieses eine Gerät. */
+    private val _deviceAuth = MutableStateFlow<Map<String, SnmpAuth>>(emptyMap())
+    val deviceAuth: StateFlow<Map<String, SnmpAuth>> = _deviceAuth.asStateFlow()
+
+    /** Warum die letzte Prüfung eines Geräte-Zugangs scheiterte, in Worten des Geräts. */
+    private val _deviceAuthError = MutableStateFlow<Map<String, String>>(emptyMap())
+    val deviceAuthError: StateFlow<Map<String, String>> = _deviceAuthError.asStateFlow()
+
+    /** v3-Benutzer, die Scan und Topologie bei Geräten ohne Community-Antwort probieren. */
+    private val _v3Users = MutableStateFlow<List<SnmpAuth.V3>>(emptyList())
+    val v3Users: StateFlow<List<SnmpAuth.V3>> = _v3Users.asStateFlow()
+
+    private val _unifi = MutableStateFlow(UnifiState())
+    val unifi: StateFlow<UnifiState> = _unifi.asStateFlow()
+
+    private val _easy = MutableStateFlow<Map<String, EasyState>>(emptyMap())
+    val easy: StateFlow<Map<String, EasyState>> = _easy.asStateFlow()
+    private val easySessions = java.util.concurrent.ConcurrentHashMap<String, EasySmart.Session>()
+
+    private val _portFind = MutableStateFlow<Map<String, PortFindState>>(emptyMap())
+    val portFind: StateFlow<Map<String, PortFindState>> = _portFind.asStateFlow()
+
+    val extraFindings: StateFlow<List<de.wachtl.scan.model.Finding>> = _easy
+        .map { accessFindings(it) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /** Ob der Scan zusätzlich die gängigen Standard-Communities durchprobiert. */
     private val _probeDefaults = MutableStateFlow(false)
@@ -144,7 +175,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             val started = System.currentTimeMillis()
             _state.value = ScanState.Running(0, 254, 0)
             runCatching {
-                LanScanner.scan(subnet, tryCommunities) { done, total, found ->
+                LanScanner.scan(subnet, tryCommunities, _v3Users.value) { done, total, found ->
                     _state.value = ScanState.Running(done, total, found)
                 }
             }.onSuccess { devices ->
@@ -283,8 +314,13 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
      * schnell wissen, was im Netz hängt.
      */
     /** Die Community, mit der ein Gerät gelesen wird: eigene zuerst, sonst die vom Scan. */
-    private fun communityFor(device: de.wachtl.scan.model.Device): String =
-        _deviceCommunities.value[device.ip] ?: device.snmp?.community ?: "public"
+    private fun authFor(device: de.wachtl.scan.model.Device): SnmpAuth =
+        _deviceAuth.value[device.ip]
+            ?: device.snmp?.community?.let { c ->
+                // Hat der Scan das Gerät über einen v3-Benutzer gefunden, steht dessen Bezeichnung hier.
+                _v3Users.value.firstOrNull { it.label == c } ?: SnmpAuth.V2c(c)
+            }
+            ?: SnmpAuth.V2c("public")
 
     fun readTopology() {
         if (topologyJob?.isActive == true) return
@@ -309,11 +345,11 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val macToIp = gateway?.let { device ->
                     _topology.update { it.copy(progress = "ARP-Tabelle des Gateways") }
-                    TopologyReader.arpTable(device.ip, communityFor(device))
+                    TopologyReader.arpTable(device.ip, authFor(device))
                 }.orEmpty()
 
                 val read = switches.mapIndexed { index, device ->
-                    TopologyReader.read(device, communityFor(device)) { step ->
+                    TopologyReader.read(device, authFor(device)) { step ->
                         _topology.update {
                             it.copy(
                                 progress = "${device.displayName} " +
@@ -343,7 +379,8 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------------ Zugänge
     /** Alle Communities, die ein Scan versucht: eingetragene, Geräte-eigene, optional Standard. */
     private fun communitiesForScan(): List<String> {
-        val base = _communities.value + _deviceCommunities.value.values
+        val base = _communities.value +
+            _deviceAuth.value.values.filterIsInstance<SnmpAuth.V2c>().map { it.community }
         val withDefaults = if (_probeDefaults.value) base + Snmp.COMMON_COMMUNITIES else base
         return withDefaults.distinct()
     }
@@ -357,20 +394,25 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     fun closeDevice() { _selectedIp.value = null }
 
     /**
-     * Trägt für ein einzelnes Gerät eine Community ein und prüft sie sofort.
-     *
-     * Dafür ist der Weg über die globale Liste zu grob: Ein Switch mit eigener Lese-Community
-     * soll gezielt damit angesprochen werden, ohne jedes andere Gerät damit zu behelligen.
+     * Trägt für ein einzelnes Gerät einen Zugang ein – Community oder v3-Benutzer – und prüft
+     * ihn sofort. Scheitert die Prüfung, bleibt der Grund stehen, den das Gerät nennt.
      */
-    fun setDeviceCommunity(ip: String, communityRaw: String) {
-        val community = communityRaw.trim()
-        if (community.isBlank()) return
-        _deviceCommunities.update { it + (ip to community) }
+    fun setDeviceAuth(ip: String, auth: SnmpAuth) {
+        if (auth is SnmpAuth.V2c && auth.community.isBlank()) return
+        (auth as? SnmpAuth.V3)?.problem()?.let { problem ->
+            _deviceAuthError.update { it + (ip to problem) }
+            say(problem)
+            return
+        }
+        _deviceAuth.update { it + (ip to auth) }
+        _deviceAuthError.update { it - ip }
         say("Prüfe $ip …")
         viewModelScope.launch {
-            val info = withContext(Dispatchers.IO) { Snmp.query(ip, listOf(community)) }
-            if (info == null) {
-                say("$ip antwortet nicht auf diese Angabe.")
+            val result = withContext(Dispatchers.IO) { runCatching { Snmp.probe(ip, auth) } }
+            val info = result.getOrElse { e ->
+                val why = e.message ?: "Keine Antwort."
+                _deviceAuthError.update { it + (ip to why) }
+                say("$ip: $why")
                 return@launch
             }
             val gateway = gatewayIp()
@@ -388,14 +430,119 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 })
             }
-            say("$ip antwortet jetzt auf SNMP.")
+            say("$ip antwortet jetzt auf SNMP (${auth.label}).")
         }
     }
 
+    fun setDeviceCommunity(ip: String, communityRaw: String) =
+        setDeviceAuth(ip, SnmpAuth.V2c(communityRaw.trim()))
+
     fun clearDeviceCommunity(ip: String) {
-        _deviceCommunities.update { it - ip }
-        say("Geräte-Community entfernt.")
+        _deviceAuth.update { it - ip }
+        _deviceAuthError.update { it - ip }
+        say("Geräte-Zugang entfernt.")
     }
+
+    // ------------------------------------------------------------------ SNMPv3-Benutzer
+    fun addV3User(user: SnmpAuth.V3) {
+        user.problem()?.let { say(it); return }
+        _v3Users.update { list -> list.filter { it.user != user.user } + user }
+        say("v3-Benutzer ${user.user} gilt ab dem nächsten Scan.")
+    }
+
+    fun removeV3User(name: String) {
+        _v3Users.update { list -> list.filter { it.user != name } }
+        say("v3-Benutzer $name entfernt.")
+    }
+
+    // ------------------------------------------------------------------ UniFi
+    fun readUnifi(host: String, user: String, password: String) {
+        if (_unifi.value.reading) return
+        val keepPin = _unifi.value.pin?.takeIf { _unifi.value.host == host.trim() }
+        _unifi.value = _unifi.value.copy(host = host.trim(), user = user.trim(), reading = true,
+            step = "Anmeldung", error = null, pin = keepPin)
+        say("Melde mich am UniFi-Controller an …")
+        viewModelScope.launch {
+            runCatching {
+                Unifi.read(Unifi.Login(host, user.trim(), password), keepPin) { step ->
+                    _unifi.update { it.copy(step = step) }
+                }
+            }.onSuccess { snap ->
+                _unifi.update { it.copy(reading = false, step = null, snapshot = snap, pin = it.pin ?: snap.fingerprint) }
+                val ports = snap.switches.sumOf { it.activePorts.size }
+                say("UniFi: ${snap.switches.size} Switches/Gateways, $ports aktive Ports, ${snap.clients.size} Clients.")
+            }.onFailure { e ->
+                _unifi.update { it.copy(reading = false, step = null, error = e.message ?: "Anmeldung fehlgeschlagen") }
+                say("UniFi: ${e.message ?: "fehlgeschlagen"}")
+            }
+        }
+    }
+
+    fun forgetUnifiPin() {
+        _unifi.update { it.copy(pin = null, error = null) }
+        say("Fingerabdruck verworfen – die nächste Anmeldung hält ihn neu fest.")
+    }
+
+    // ------------------------------------------------------------------ Easy Smart
+    fun readEasySmart(ip: String, user: String, password: String) {
+        if (_easy.value[ip]?.reading == true) return
+        _easy.update { it + (ip to EasyState(reading = true, snapshot = it[ip]?.snapshot)) }
+        say("Melde mich an der Weboberfläche von $ip an …")
+        viewModelScope.launch {
+            runCatching {
+                easySessions[ip]?.let { EasySmart.logout(it) }
+                val session = EasySmart.login(ip, user.trim(), password)
+                easySessions[ip] = session
+                EasySmart.read(session)
+            }.onSuccess { snap ->
+                _easy.update { it + (ip to EasyState(snapshot = snap)) }
+                say("${snap.info?.model ?: ip}: ${snap.ports.count { it.up }} aktive Ports gelesen.")
+            }.onFailure { e ->
+                easySessions.remove(ip)
+                _easy.update { it + (ip to EasyState(error = e.message ?: "Anmeldung fehlgeschlagen")) }
+                say("$ip: ${e.message ?: "fehlgeschlagen"}")
+            }
+        }
+    }
+
+    /** Sucht den Port eines Geräts an einem angemeldeten Easy-Smart-Switch. */
+    fun findPort(targetIp: String, switchIp: String) {
+        val session = easySessions[switchIp] ?: run {
+            say("Erst am Switch $switchIp anmelden.")
+            return
+        }
+        if (_portFind.value[targetIp]?.running == true) return
+        _portFind.update { it + (targetIp to PortFindState(running = true, switchIp = switchIp)) }
+        say("Suche den Port von $targetIp …")
+        viewModelScope.launch {
+            runCatching { PortFinder.locate(targetIp) { EasySmart.txCounters(session) } }
+                .onSuccess { r ->
+                    _portFind.update { it + (targetIp to PortFindState(switchIp = switchIp, result = r)) }
+                    say(r.port?.let { "$targetIp hängt an Port $it." } ?: "Port nicht eindeutig.")
+                }.onFailure { e ->
+                    _portFind.update { it + (targetIp to PortFindState(switchIp = switchIp, error = e.message)) }
+                    say("Portsuche fehlgeschlagen.")
+                }
+        }
+    }
+
+    /**
+     * Die Topologie aus allen Quellen: SNMP-Lauf, UniFi-Controller, Easy-Smart-Weboberflächen.
+     * Liegt dasselbe Gerät aus mehreren Quellen vor, gewinnt die genauere – Controller und
+     * Weboberfläche vor einem SNMP-Lauf, der bei diesen Geräten kaum etwas liefert.
+     */
+    val topologyView: StateFlow<TopologyState> = combine(_topology, _unifi, _easy) { t, u, e ->
+        val extra = u.snapshot?.switches.orEmpty() + e.values.mapNotNull { it.snapshot?.toTopology() }
+        if (extra.isEmpty()) return@combine t
+        val extraIps = extra.map { it.ip }.toSet()
+        t.copy(
+            switches = t.switches.filter { it.ip !in extraIps } + extra,
+            macToIp = t.macToIp + u.snapshot?.macToIp.orEmpty() +
+                e.values.mapNotNull { it.snapshot?.info }.filter { it.mac.isNotBlank() }.associate { it.mac to it.ip },
+            error = null,
+            readAt = t.readAt ?: System.currentTimeMillis(),
+        )
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, TopologyState())
 
     fun addCommunity(value: String) {
         val clean = value.trim()

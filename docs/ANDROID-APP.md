@@ -294,18 +294,74 @@ gezielten:
 
 Alle Angaben bleiben nur im Speicher der Sitzung und werden nicht auf dem Gerät abgelegt.
 
-### Was heute geht und was als nächstes kommt
+### Welcher Weg für welches Gerät
 
-| Gerät | Ports/VLANs lesen über | Stand |
+| Gerät | Ports/VLANs lesen über | Zugang |
 | --- | --- | --- |
-| HP/Aruba, Huawei, Cisco, TP-Link (managed) | SNMPv2c-Community (Bridge-MIB, Q-BRIDGE, LLDP) | geht, sobald SNMP an ist und die Community stimmt |
-| Geräte mit nur SNMPv3 | Benutzer + Authentifizierung + Verschlüsselung | **nächster Schritt** |
-| UniFi (Gateway, Switches, APs) | UniFi-Controller-Anmeldung (Port-Tabelle, VLANs, Clients je Port) | **nächster Schritt** |
+| HP/Aruba, Huawei, Cisco, TP-Link Smart/Managed (T1500G, TL-SG2xxx …) | SNMPv2c oder **SNMPv3** (Bridge-MIB, Q-BRIDGE, LLDP) | Community oder v3-Benutzer |
+| UniFi (Gateway, Switches, APs) | **UniFi-Controller** | lokales Konto, Rolle „Nur ansehen" |
+| TP-Link Easy Smart (TL-SG105E/PE, TL-SG108E/PE, TL-SG116E …) | **Weboberfläche** | Benutzer/Passwort, Werkseinstellung admin/admin |
+| Unmanaged Switches | nichts zu lesen | – |
 
-UniFi gibt über Standard-SNMP kaum Port-Zuordnungen heraus; die echten Daten liegen im
-Netzwerk-Controller. Ein TP-Link- oder HP-Switch braucht eingeschaltetes SNMP – ist es aus, hilft
-auch die beste Community nicht, dann führt nur die Weboberfläche weiter. Beides, SNMPv3 und der
-UniFi-Controller, ist als nächster Ausbauschritt vorgesehen.
+### SNMPv3
+
+Benutzer, Authentifizierung (MD5, SHA-1, SHA-256) und Verschlüsselung (DES, AES-128), nach
+RFC 3414, 3826 und 7860, ohne Fremdbibliothek. Eintragen lässt sich ein Benutzer für alle
+Geräte (Befunde › Zugänge – der Scan probiert ihn bei Infrastruktur, die auf keine Community
+antwortet) oder für ein einzelnes Gerät in dessen Details.
+
+Scheitert die Anmeldung, nennt das Gerät den Grund, und die App gibt ihn weiter: Benutzer
+unbekannt, Authentifizierung abgelehnt (Passwort oder Verfahren), Entschlüsselung
+fehlgeschlagen, Zugriff verweigert (meist: Verschlüsselung verlangt oder keine Lese-Ansicht).
+Noch nicht unterstützt: AES-192/256 (Cisco-Erweiterung) und SHA-224/384/512.
+
+Die Tests laufen gegen einen echten Net-SNMP-Agenten mit je einem Benutzer pro Kombination
+(`android/ci/snmpd-test.conf`), lokal und in der CI.
+
+### UniFi-Controller
+
+UniFi gibt die Port-Zuordnung über SNMP kaum heraus, der Controller kennt sie genau. Die App
+meldet sich an UniFi OS an (Dream Machine, Cloud Gateway, Cloud Key Gen2, Express; Anmeldung
+unter `/api/auth/login`) oder am klassischen Network-Controller (`:8443`, `/api/login`) und liest
+nur: Standorte, Geräte mit Port-Tabelle, Clients, Netzwerke und Port-Profile. Daraus entstehen
+je Port: Status, Geschwindigkeit, natives VLAN, getaggte VLANs, angeschlossene Clients und
+Nachbar-Geräte (Access Points, weitere Switches, Uplink). WLAN-Clients bekommen in den
+Gerätedetails ihren Access Point, die SSID und das VLAN.
+
+Nötig ist ein **lokales** Konto; UniFi-Cloud-Konten mit Zwei-Faktor gehen über diese
+Schnittstelle nicht. Die Rolle „Nur ansehen" genügt.
+
+Controller im LAN haben ein selbst ausgestelltes Zertifikat. Statt die Prüfung abzuschalten,
+hält die App beim ersten Kontakt den SHA-256-Fingerabdruck fest, zeigt ihn an und verlangt
+ihn für den Rest der Sitzung wieder. Ändert er sich, bricht die Verbindung ab.
+
+### TP-Link Easy Smart
+
+Easy-Smart-Switches wie der TL-SG105PE können **kein SNMP, kein LLDP und zeigen keine
+MAC-Adresstabelle**. Was sie haben, ist eine Weboberfläche. Die App meldet sich dort an
+(vorbelegt mit dem Werkspasswort) und liest: Modell und Firmware, Portstatus und
+ausgehandelte Geschwindigkeit samt Duplex, 802.1Q- oder portbasierte VLANs mit PVID,
+Paketzähler je Port mit Fehlerpaketen.
+
+Daraus entstehen Befunde: **Werkspasswort aktiv** (hoch), **Verwaltung nur über HTTP**
+(mittel), **Fehlerpakete an einem Port** (mittel, meist Kabel oder Duplex), **Halbduplex**
+(mittel), **Port unter Gigabit** (niedrig, bei PCs, APs und Uplinks ein Kabelhinweis).
+
+Die Seitennamen und Variablen stammen aus der Weboberfläche der TL-SG105E/108E-Familie; an
+einem echten TL-SG105PE ist der Lesezugang noch nicht geprüft. PoE-Werte liest die App noch
+nicht.
+
+### Portsuche ohne MAC-Tabelle
+
+Welches Gerät an welchem Port hängt, verrät ein Easy-Smart-Switch nicht. Die App findet es
+trotzdem heraus, über die Paketzähler: Sie misst 1,5 s die Grundlast je Port, schickt dann
+1 500 kleine UDP-Pakete an das Gerät (Port 9, „discard") und liest erneut. Der Port, dessen
+Sendezähler um ungefähr so viele Pakete über die Grundlast steigt, ist der Weg zum Gerät.
+
+Das ist eine Messung: Hängt hinter dem Port ein weiterer Switch oder ein Access Point, ist es
+der Weg dorthin; liegt das Gerät in einem anderen Netz, läuft der Schwall über den Router.
+Ist kein Port eindeutig (zu viel Verkehr), sagt die App das, statt zu raten. In den
+Gerätedetails unter „An welchem Port?", sobald ein Easy-Smart-Switch angemeldet ist.
 
 ## Berechtigungen
 
@@ -369,8 +425,10 @@ Zugangs-Bereich umgesetzt ist, und auch dann nur nach ausdrücklicher Freigabe.
 | Geräteerkennung über Routing-Tabelle, SNMP, Hostname, Ports | fertig |
 | SNMP-Zugänge pflegen und prüfen (SNMPv2c, lesend) | fertig |
 | Standard-Communities durchprobieren, Zugang je Gerät | fertig |
-| SNMPv3 (Benutzer/Auth/Verschlüsselung) | offen |
-| UniFi-Controller-Anmeldung für Ports und VLANs | offen |
+| SNMPv3 (MD5/SHA-1/SHA-256, DES/AES-128) | fertig |
+| UniFi-Controller: Ports, VLANs, Clients je Port | fertig |
+| TP-Link Easy Smart über die Weboberfläche | fertig, am Gerät ungeprüft |
+| Portsuche über Paketzähler | fertig |
 | Topologie-Baum aus echten Daten | fertig |
 | Port- und VLAN-Zuordnung über Bridge-MIB, Q-BRIDGE und LLDP | fertig |
 | SNMPv3 | offen |
@@ -465,6 +523,11 @@ Die CI baut die APK bei jeder Änderung unter `android/` und hängt sie als Arte
 | `wifi/ScanBudget.kt` | Androids Scan-Drosselung nachrechnen |
 | `ui/SpectrumScreen.kt` | Spektrum je Band |
 | `ui/DeviceDetailScreen.kt` | Gerätedetails, MAC, Zugang je Gerät |
+| `scan/SnmpAuth.kt`, `scan/Usm.kt` | SNMPv3: Zugangsdaten, Schlüssel, Signatur, Verschlüsselung |
+| `unifi/Unifi.kt` | UniFi-Controller lesen |
+| `easysmart/EasySmart.kt` | TP-Link Easy Smart über die Weboberfläche |
+| `easysmart/PortFinder.kt` | Portsuche über Paketzähler |
+| `ui/AccessForms.kt` | Eingaben für v3, UniFi, Easy Smart, Portsuche |
 | `wifi/WifiAdvisor.kt` | die Empfehlungsregeln |
 | `PlanViewModel.kt` | Schritte und Zustand der Grundriss-Erfassung |
 | `plan/` | Grundriss: Entzerren, Messpunkte, Speicher |

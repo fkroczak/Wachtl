@@ -131,8 +131,8 @@ fun SpeedScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(t, color = W.Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f))
-                        SecondaryButton("erneut", enabled = !state.running) { onPing(t) }
-                        SecondaryButton("×") { onForgetPing(t) }
+                        TextAction("erneut", enabled = !state.running) { onPing(t) }
+                        TextAction("entfernen", W.Bad) { onForgetPing(t) }
                     }
                 }
             }

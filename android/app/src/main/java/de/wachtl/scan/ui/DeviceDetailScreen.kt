@@ -25,6 +25,10 @@ import androidx.compose.ui.unit.sp
 import de.wachtl.scan.model.Device
 import de.wachtl.scan.model.DeviceKind
 import de.wachtl.scan.model.TopologyState
+import de.wachtl.scan.EasyState
+import de.wachtl.scan.PortFindState
+import de.wachtl.scan.scan.SnmpAuth
+import de.wachtl.scan.unifi.Unifi
 
 private val DEFAULT_COMMUNITIES = listOf("public", "private")
 private val RISKY = setOf(21, 23, 445, 139, 5900, 3306, 5432)
@@ -40,19 +44,34 @@ private val RISKY = setOf(21, 23, 445, 139, 5900, 3306, 5432)
 fun DeviceDetailScreen(
     device: Device,
     topology: TopologyState,
-    deviceCommunity: String?,
+    deviceAuth: SnmpAuth?,
+    authError: String?,
     busy: Boolean,
+    easy: Map<String, EasyState>,
+    portFind: PortFindState?,
+    unifi: Unifi.Snapshot?,
     onOpenUrl: (String) -> Unit,
-    onSetCommunity: (String) -> Unit,
-    onClearCommunity: () -> Unit,
+    onSetAuth: (SnmpAuth) -> Unit,
+    onClearAuth: () -> Unit,
     onReadTopology: () -> Unit,
+    onReadEasy: (String, String) -> Unit,
+    onFindPort: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     val look = lookOf(device.kind)
     val mac = topology.macOf(device.ip)
     val attachment = topology.attachmentOf(mac)
     val readSwitch = topology.switches.firstOrNull { it.ip == device.ip }
-    var entry by remember(device.ip) { mutableStateOf(deviceCommunity.orEmpty()) }
+    var entry by remember(device.ip) { mutableStateOf((deviceAuth as? SnmpAuth.V2c)?.community.orEmpty()) }
+    val hasWeb = device.ports.any { it.port == 80 }
+    val accessTabs = buildList { add("Community"); add("SNMPv3"); if (hasWeb) add("Weboberfläche") }
+    val suggestWeb = hasWeb && device.snmp == null &&
+        (device.vendor?.contains("TP-Link", ignoreCase = true) == true || easy.containsKey(device.ip))
+    var accessTab by remember(device.ip) {
+        mutableStateOf(when { deviceAuth is SnmpAuth.V3 -> 1; suggestWeb -> 2; else -> 0 })
+    }
+    val uClient = unifi?.clientByIp(device.ip)
+    val easySwitches = easy.values.mapNotNull { it.snapshot }.filter { it.ip != device.ip }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(W.Pad),
@@ -109,7 +128,26 @@ fun DeviceDetailScreen(
                 KeyValue(
                     "Angeschlossen an",
                     "${attachment.switchName} · ${attachment.port.label}$vlan",
-                    hint = "Am Switch an diesem Port gelernt.",
+                    hint = if (attachment.port.macs.isEmpty()) null else "Am Switch an diesem Port gelernt.",
+                )
+            }
+            if (attachment == null && uClient != null && !uClient.wired) {
+                Divider()
+                val ap = unifi.deviceByMac(uClient.apMac)?.name ?: uClient.apMac ?: "Access Point"
+                KeyValue(
+                    "Verbunden über",
+                    "WLAN · $ap" + (uClient.essid?.let { " · $it" } ?: "") + (uClient.vlan?.let { " · VLAN $it" } ?: ""),
+                    hint = "Laut UniFi-Controller.",
+                )
+            }
+            portFind?.result?.port?.let { port ->
+                Divider()
+                val sw = easy[portFind.switchIp]?.snapshot
+                val pvid = sw?.ports?.getOrNull(port - 1)?.pvid?.let { " · VLAN $it" }.orEmpty()
+                KeyValue(
+                    "Erreichbar über",
+                    "${sw?.info?.model ?: portFind.switchIp} · Port $port$pvid",
+                    hint = "Per Portsuche gemessen; hängt dort ein weiterer Switch, ist es der Weg dorthin.",
                 )
             }
         }
@@ -218,45 +256,64 @@ fun DeviceDetailScreen(
             }
         }
 
+        // Portsuche an Easy-Smart-Switches
+        if (attachment == null && easySwitches.isNotEmpty()) {
+            PortFindCard(device.ip, easySwitches, portFind, onFindPort)
+        }
+
         // Zugang dieses Geräts
-        SectionTitle("Zugang dieses Geräts")
-        Card {
-            Text(
-                "Eine eigene SNMP-Lese-Community nur für dieses Gerät. Damit liest die App " +
-                    "seine Ports, auch wenn es auf die allgemeinen Communities nicht antwortet. " +
-                    "Nur im Speicher, nicht abgelegt.",
-                color = W.Muted, fontSize = 13.sp, lineHeight = 19.sp,
-            )
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
-                value = entry,
-                onValueChange = { entry = it.trim() },
-                singleLine = true,
-                label = { Text("Lese-Community für ${device.ip}") },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(10.dp))
-            PrimaryButton(
-                if (busy) "Prüfe …" else "Übernehmen und prüfen",
-                enabled = entry.isNotBlank() && !busy,
-            ) { onSetCommunity(entry) }
-            if (deviceCommunity != null) {
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Eingetragen: $deviceCommunity", color = W.Muted, fontSize = 12.sp,
-                        modifier = Modifier.weight(1f))
-                    Text("entfernen", color = W.Bad, fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                        modifier = pressable { onClearCommunity(); entry = "" }.first
-                            .padding(horizontal = 4.dp, vertical = 6.dp))
+        SectionTitle("Zugang dieses Geräts", deviceAuth?.label)
+        ChipRow(accessTabs, accessTab.coerceAtMost(accessTabs.lastIndex)) { accessTab = it }
+        when (accessTab.coerceAtMost(accessTabs.lastIndex)) {
+            0 -> Card {
+                Text(
+                    "Eine eigene SNMP-Lese-Community nur für dieses Gerät. Damit liest die App " +
+                        "seine Ports, auch wenn es auf die allgemeinen Communities nicht antwortet. " +
+                        "Nur im Speicher, nicht abgelegt.",
+                    color = W.Muted, fontSize = 13.sp, lineHeight = 19.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = entry,
+                    onValueChange = { entry = it.trim() },
+                    singleLine = true,
+                    label = { Text("Lese-Community für ${device.ip}") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(10.dp))
+                PrimaryButton(
+                    if (busy) "Prüfe …" else "Übernehmen und prüfen",
+                    enabled = entry.isNotBlank() && !busy,
+                ) { onSetAuth(SnmpAuth.V2c(entry)) }
+            }
+            1 -> Card {
+                Text(
+                    "Benutzer, Authentifizierung und Verschlüsselung, wie am Gerät eingerichtet. " +
+                        "Stimmt etwas nicht, sagt das Gerät, was: Benutzer unbekannt, Passwort falsch " +
+                        "oder Verschlüsselung verlangt.",
+                    color = W.Muted, fontSize = 13.sp, lineHeight = 19.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                V3Form("Übernehmen und prüfen", busy, deviceAuth as? SnmpAuth.V3) { onSetAuth(it) }
+            }
+            else -> EasySmartCard(device.ip, easy[device.ip], onReadEasy)
+        }
+        if (accessTab < 2) {
+            authError?.let {
+                Card {
+                    Text("Prüfung fehlgeschlagen", color = W.Bad, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(it, color = W.Ink, fontSize = 13.sp, lineHeight = 19.sp)
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "SNMPv3 (Benutzer und Passwort) und der UniFi-Controller kommen als nächster " +
-                    "Schritt – darüber lassen sich UniFi-Ports und abgesicherte Switches lesen.",
-                color = W.Muted, fontSize = 11.sp, lineHeight = 16.sp,
-            )
+            if (deviceAuth != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Eingetragen: ${deviceAuth.label}", color = W.Muted, fontSize = 12.sp,
+                        modifier = Modifier.weight(1f))
+                    TextAction("entfernen", W.Bad) { onClearAuth(); entry = "" }
+                }
+            }
         }
         Spacer(Modifier.height(8.dp))
     }

@@ -25,6 +25,8 @@ import de.wachtl.scan.model.Device
 import de.wachtl.scan.model.Finding
 import de.wachtl.scan.model.ScanState
 import de.wachtl.scan.model.Severity
+import de.wachtl.scan.UnifiState
+import de.wachtl.scan.scan.SnmpAuth
 
 /** Standard-Communities. Wer sie stehen lässt, gibt die Konfiguration seines Netzes preis. */
 private val DEFAULT_COMMUNITIES = listOf("public", "private")
@@ -105,7 +107,7 @@ fun findingsFrom(devices: List<Device>): List<Finding> = buildList {
 
 /** Tab Befunde, Bereich Liste. */
 @Composable
-fun BefundeScreen(state: ScanState) {
+fun BefundeScreen(state: ScanState, extraFindings: List<Finding> = emptyList()) {
     val devices = (state as? ScanState.Done)?.devices
     if (devices.isNullOrEmpty()) {
         Hint(
@@ -115,7 +117,7 @@ fun BefundeScreen(state: ScanState) {
         )
         return
     }
-    val findings = findingsFrom(devices)
+    val findings = findingsFrom(devices) + extraFindings
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(W.Pad),
@@ -178,6 +180,13 @@ fun ZugaengeScreen(
     onToggleDefaults: (Boolean) -> Unit,
     onOpenDevice: (String) -> Unit,
     onRetry: () -> Unit,
+    v3Users: List<SnmpAuth.V3> = emptyList(),
+    onAddV3: (SnmpAuth.V3) -> Unit = {},
+    onRemoveV3: (String) -> Unit = {},
+    unifi: UnifiState = UnifiState(),
+    gateway: String? = null,
+    onReadUnifi: (String, String, String) -> Unit = { _, _, _ -> },
+    onForgetUnifiPin: () -> Unit = {},
 ) {
     val devices = (state as? ScanState.Done)?.devices.orEmpty()
     val answering = devices.filter { it.snmp != null }
@@ -325,5 +334,27 @@ fun ZugaengeScreen(
             onClick = onRetry,
         )
         Spacer(Modifier.height(4.dp))
+
+        SectionTitle("SNMPv3-Benutzer", if (v3Users.isEmpty()) null else "${v3Users.size}")
+        Card {
+            Text(
+                "Abgesicherte Switches (Huawei, HPE/Aruba, Cisco) sprechen oft nur noch v3. Diese " +
+                    "Benutzer probiert der nächste Scan bei jedem Gerät, das nach Infrastruktur aussieht " +
+                    "und auf keine Community antwortet. Für ein einzelnes Gerät geht das auch in seinen Details.",
+                color = W.Muted, fontSize = 13.sp, lineHeight = 19.sp,
+            )
+            v3Users.forEach { u ->
+                Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(u.label, color = W.Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f))
+                    TextAction("entfernen", W.Bad) { onRemoveV3(u.user) }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            V3Form("Benutzer hinzufügen", busy = false) { onAddV3(it) }
+        }
+
+        SectionTitle("UniFi")
+        UnifiCard(unifi, gateway, onReadUnifi, onForgetUnifiPin)
     }
 }

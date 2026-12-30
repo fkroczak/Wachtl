@@ -34,6 +34,20 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      # Ein echter Net-SNMP-Agent für die SNMP-Tests, v2c und v3 mit MD5/DES,
+      # SHA/AES und SHA-256/AES. Ohne ihn würden diese Tests übersprungen.
+      - name: SNMP-Testagent starten
+        run: |
+          sudo apt-get update -q >/dev/null
+          sudo apt-get install -y -q snmpd snmp >/dev/null
+          sudo systemctl stop snmpd || true
+          sudo mkdir -p /tmp/snmpd
+          sudo snmpd -C -c android/ci/snmpd-test.conf --persistentDir=/tmp/snmpd -Lf /tmp/snmpd/log
+          for i in $(seq 1 20); do
+            snmpget -v3 -u noauth -l noAuthNoPriv -On 127.0.0.1 1.3.6.1.2.1.1.5.0 && break
+            sleep 0.5
+          done
+
       # Das Runner-Image bringt das Android-SDK mit; fehlende Plattformen und
       # Build-Tools lädt das Android-Gradle-Plugin selbst nach.
       - name: Build prüfen

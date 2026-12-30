@@ -17,6 +17,7 @@ internal object Ber {
     const val GET_NEXT_REQUEST = 0xA1
     const val GET_RESPONSE = 0xA2
     const val GET_BULK_REQUEST = 0xA5
+    const val REPORT = 0xA8
 
     /** Zähler, Messwerte und Zeitangaben: wie INTEGER zu lesen, aber ohne Vorzeichen. */
     const val IP_ADDRESS = 0x40
@@ -34,7 +35,8 @@ internal object Ber {
     fun length(value: Int): ByteArray = when {
         value < 0x80 -> byteArrayOf(value.toByte())
         value < 0x100 -> byteArrayOf(0x81.toByte(), value.toByte())
-        else -> byteArrayOf(0x82.toByte(), (value shr 8).toByte(), value.toByte())
+        value < 0x10000 -> byteArrayOf(0x82.toByte(), (value shr 8).toByte(), value.toByte())
+        else -> byteArrayOf(0x83.toByte(), (value shr 16).toByte(), (value shr 8).toByte(), value.toByte())
     }
 
     fun tagged(tag: Int, content: ByteArray): ByteArray =
@@ -53,6 +55,8 @@ internal object Ber {
     }
 
     fun octetString(value: String): ByteArray = tagged(OCTET_STRING, value.toByteArray(Charsets.UTF_8))
+
+    fun octet(bytes: ByteArray): ByteArray = tagged(OCTET_STRING, bytes)
 
     fun nullValue(): ByteArray = byteArrayOf(NULL.toByte(), 0)
 

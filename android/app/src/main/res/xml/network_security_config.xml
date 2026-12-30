@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Die App prüft Kundennetze: Switches, Drucker, NAS und Gateways haben im LAN fast immer
+  eine Weboberfläche ohne TLS. Deshalb ist unverschlüsseltes HTTP erlaubt. Für HTTPS
+  gelten weiter die Zertifikate des Systems; die einzige Ausnahme ist die
+  UniFi-Anmeldung, die das Zertifikat des Controllers anzeigt und für die Sitzung festhält.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

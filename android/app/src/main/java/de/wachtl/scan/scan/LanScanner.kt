@@ -73,6 +73,7 @@ object LanScanner {
     suspend fun scan(
         subnet: Subnet,
         communities: List<String> = Snmp.DEFAULT_COMMUNITIES,
+        v3Users: List<SnmpAuth.V3> = emptyList(),
         onProgress: (done: Int, total: Int, found: Int) -> Unit = { _, _, _ -> },
     ): List<Device> = withContext(Dispatchers.IO) {
         val hosts = (1..254).map { "${subnet.prefix}.$it" }
@@ -100,8 +101,12 @@ object LanScanner {
             raw.map { device ->
                 async {
                     if (!Classify.worthSnmp(device.name, device.ports)) return@async device
-                    val info = snmpGate.withPermit { Snmp.query(device.ip, communities) }
-                        ?: return@async device
+                    val info = snmpGate.withPermit {
+                        Snmp.query(device.ip, communities)
+                            ?: v3Users.firstNotNullOfOrNull { user ->
+                                runCatching { Snmp.probe(device.ip, user) }.getOrNull()
+                            }
+                    } ?: return@async device
                     val (kind, source) = Classify.kind(
                         ip = device.ip,
                         gatewayIp = subnet.gateway,

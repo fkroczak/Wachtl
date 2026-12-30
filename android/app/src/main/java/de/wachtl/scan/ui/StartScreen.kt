@@ -25,6 +25,7 @@ import de.wachtl.scan.model.Severity
 @Composable
 fun StartScreen(
     state: ScanState,
+    extraFindings: List<de.wachtl.scan.model.Finding> = emptyList(),
     subnet: String,
     onScan: () -> Unit,
     onGeraete: () -> Unit,
@@ -34,7 +35,7 @@ fun StartScreen(
 ) {
     val devices = (state as? ScanState.Done)?.devices
     val infrastructure = devices?.count { it.isInfrastructure }
-    val findings = devices?.let { findingsFrom(it) }
+    val findings = devices?.let { findingsFrom(it) + extraFindings }
     val critical = findings?.count { it.severity == Severity.High }
     val openAccess = devices?.count { it.snmp?.community in listOf("public", "private") }
 

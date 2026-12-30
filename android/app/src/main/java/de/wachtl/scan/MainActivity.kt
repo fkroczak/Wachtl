@@ -71,9 +71,15 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
     val wifi by vm.wifi.collectAsStateWithLifecycle()
     val hunt by vm.hunt.collectAsStateWithLifecycle()
     val communities by vm.communities.collectAsStateWithLifecycle()
-    val topology by vm.topology.collectAsStateWithLifecycle()
+    val topology by vm.topologyView.collectAsStateWithLifecycle()
     val selectedIp by vm.selectedIp.collectAsStateWithLifecycle()
-    val deviceCommunities by vm.deviceCommunities.collectAsStateWithLifecycle()
+    val deviceAuth by vm.deviceAuth.collectAsStateWithLifecycle()
+    val deviceAuthError by vm.deviceAuthError.collectAsStateWithLifecycle()
+    val unifi by vm.unifi.collectAsStateWithLifecycle()
+    val easy by vm.easy.collectAsStateWithLifecycle()
+    val portFind by vm.portFind.collectAsStateWithLifecycle()
+    val v3Users by vm.v3Users.collectAsStateWithLifecycle()
+    val extraFindings by vm.extraFindings.collectAsStateWithLifecycle()
     val probeDefaults by vm.probeDefaults.collectAsStateWithLifecycle()
     val speed by vm.speed.collectAsStateWithLifecycle()
     val customUrl by vm.customUrl.collectAsStateWithLifecycle()
@@ -119,7 +125,7 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
                     site = site,
                     note = reportNote,
                     scan = scan,
-                    findings = findingsFrom((scan as? ScanState.Done)?.devices.orEmpty()),
+                    findings = findingsFrom((scan as? ScanState.Done)?.devices.orEmpty()) + extraFindings,
                     topology = topology,
                     wifiInfo = wifi.info,
                     aps = wifi.aps,
@@ -258,12 +264,18 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
                 selectedDevice != null -> DeviceDetailScreen(
                     device = selectedDevice,
                     topology = topology,
-                    deviceCommunity = deviceCommunities[selectedDevice.ip],
+                    deviceAuth = deviceAuth[selectedDevice.ip],
+                    authError = deviceAuthError[selectedDevice.ip],
                     busy = topology.reading,
+                    easy = easy,
+                    portFind = portFind[selectedDevice.ip],
+                    unifi = unifi.snapshot,
                     onOpenUrl = openUrl,
-                    onSetCommunity = { vm.setDeviceCommunity(selectedDevice.ip, it) },
-                    onClearCommunity = { vm.clearDeviceCommunity(selectedDevice.ip) },
+                    onSetAuth = { vm.setDeviceAuth(selectedDevice.ip, it) },
+                    onClearAuth = { vm.clearDeviceCommunity(selectedDevice.ip) },
                     onReadTopology = { vm.readTopology() },
+                    onReadEasy = { u, p -> vm.readEasySmart(selectedDevice.ip, u, p) },
+                    onFindPort = { vm.findPort(selectedDevice.ip, it) },
                     onClose = { vm.closeDevice() },
                 )
                 hunting -> HuntScreen(
@@ -274,6 +286,7 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
                     onSweep = { vm.startSweep() },
                 )
                 tab == Tab.Start -> StartScreen(
+                    extraFindings = extraFindings,
                     state = scan,
                     subnet = subnet,
                     onScan = { goTo(Tab.Netz, 0); vm.scan() },
@@ -341,8 +354,9 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
                     onSsid = { planVm.setSsid(it) },
                     onReset = { planVm.reset() },
                 )
-                segment == 0 -> BefundeScreen(scan)
+                segment == 0 -> BefundeScreen(scan, extraFindings)
                 segment == 2 -> BerichtScreen(
+                    extraFindings = extraFindings,
                     scan = scan,
                     topology = topology,
                     aps = wifi.aps,
@@ -366,6 +380,13 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
                     onToggleDefaults = { vm.setProbeDefaults(it) },
                     onOpenDevice = { vm.openDevice(it) },
                     onRetry = { vm.scan() },
+                    v3Users = v3Users,
+                    onAddV3 = { vm.addV3User(it) },
+                    onRemoveV3 = { vm.removeV3User(it) },
+                    unifi = unifi,
+                    gateway = gateway,
+                    onReadUnifi = { h, u, p -> vm.readUnifi(h, u, p) },
+                    onForgetUnifiPin = { vm.forgetUnifiPin() },
                 )
             }
         }

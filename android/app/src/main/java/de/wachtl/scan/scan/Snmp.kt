@@ -6,7 +6,7 @@ import java.net.InetAddress
 import kotlin.random.Random
 
 /**
- * Ein einzelner SNMPv2c-GetRequest auf die drei Felder, die ein Gerät beschreiben.
+ * SNMP lesen, über v2c (Community) oder v3 (Benutzer, siehe [Usm]).
  *
  * Damit lässt sich zuverlässig sagen, was ein Gerät ist – viel zuverlässiger als aus
  * offenen Ports geraten. Es wird nur gelesen, nie geschrieben.
@@ -68,13 +68,18 @@ object Snmp {
      */
     fun query(ip: String, communities: List<String> = DEFAULT_COMMUNITIES): SysInfo? {
         for (community in communities) {
-            val info = runCatching { ask(ip, community) }.getOrNull()
+            val info = runCatching { probe(ip, SnmpAuth.V2c(community)) }.getOrNull()
             if (info != null) return info
         }
         return null
     }
 
-    private fun ask(ip: String, community: String): SysInfo? {
+    /**
+     * Fragt ein Gerät mit genau diesen Zugangsdaten. Wirft bei Misserfolg, mit einer
+     * Begründung, soweit das Gerät eine gibt – bei v3 sagt es, ob Benutzer, Passwort oder
+     * Verschlüsselung nicht passt. Bei v2c bleibt eine falsche Community stumm.
+     */
+    fun probe(ip: String, auth: SnmpAuth): SysInfo {
         val requestId = Random.nextInt(1, Int.MAX_VALUE)
         val varbinds = listOf(OID_SYS_DESCR, OID_SYS_OBJECT_ID, OID_SYS_NAME)
             .map { Ber.tagged(Ber.SEQUENCE, Ber.oid(it) + Ber.nullValue()) }
@@ -84,57 +89,73 @@ object Snmp {
             Ber.integer(requestId) + Ber.integer(0) + Ber.integer(0) +
                 Ber.tagged(Ber.SEQUENCE, varbinds),
         )
-        val message = Ber.tagged(
-            Ber.SEQUENCE,
-            Ber.integer(1) + Ber.octetString(community) + pdu,  // Version 1 heißt v2c
-        )
-
         DatagramSocket().use { socket ->
-            socket.soTimeout = TIMEOUT_MS
+            socket.soTimeout = if (auth is SnmpAuth.V3) WALK_TIMEOUT_MS else TIMEOUT_MS
             val address = InetAddress.getByName(ip)
-            socket.send(DatagramPacket(message, message.size, address, PORT))
-            val buffer = ByteArray(2048)
-            val response = DatagramPacket(buffer, buffer.size)
-            socket.receive(response)
-            return parse(buffer.copyOf(response.length), community)
+            val (buffer, response) = try {
+                send(socket, address, auth, pdu)
+            } catch (e: java.net.SocketTimeoutException) {
+                throw Usm.V3Error(
+                    if (auth is SnmpAuth.V3) "Keine Antwort auf SNMPv3 – ist SNMP am Gerät eingeschaltet?"
+                    else "Keine Antwort – Community stimmt nicht oder SNMP ist aus."
+                )
+            } ?: throw Usm.V3Error("Die Antwort ließ sich nicht lesen.")
+            when (errorStatus(buffer, response)) {
+                0L, 2L -> Unit  // 2 = noSuchName: Community/Benutzer stimmt, nur ein Feld fehlt
+                16L -> throw Usm.V3Error(
+                    "Zugriff verweigert: Anmeldung stimmt, aber der Benutzer darf so nicht lesen – " +
+                        "meist verlangt das Gerät Verschlüsselung, oder ihm fehlt die Lese-Ansicht (View)."
+                )
+                else -> Unit
+            }
+            val rows = rowsOf(buffer, response)
+            fun valueOf(oid: String) = rows.firstOrNull { it.oid == oid }
+                ?.takeIf { it.tag == Ber.OCTET_STRING || it.tag == Ber.OID }?.text.orEmpty()
+            val descr = valueOf(OID_SYS_DESCR)
+            val objectId = valueOf(OID_SYS_OBJECT_ID)
+            val name = valueOf(OID_SYS_NAME)
+            if (descr.isBlank() && objectId.isBlank() && name.isBlank()) {
+                throw Usm.V3Error("Das Gerät antwortet, gibt aber keine Systembeschreibung heraus.")
+            }
+            return SysInfo(
+                community = when (auth) {
+                    is SnmpAuth.V2c -> auth.community
+                    is SnmpAuth.V3 -> auth.label
+                },
+                descr = descr, objectId = objectId, name = name,
+            )
         }
     }
 
-    private fun parse(buffer: ByteArray, community: String): SysInfo? {
-        val envelope = Ber.read(buffer, 0)?.takeIf { it.tag == Ber.SEQUENCE } ?: return null
-        val version = Ber.read(buffer, envelope.start) ?: return null
-        val communityElement = Ber.read(buffer, version.next) ?: return null
-        val pdu = Ber.read(buffer, communityElement.next)
-            ?.takeIf { it.tag == Ber.GET_RESPONSE } ?: return null
-
-        val requestId = Ber.read(buffer, pdu.start) ?: return null
-        val errorStatus = Ber.read(buffer, requestId.next) ?: return null
-        // Ein Fehler heißt: Community stimmt, aber das Feld gibt es nicht. Antwort trotzdem lesen.
-        val errorIndex = Ber.read(buffer, errorStatus.next) ?: return null
-        val list = Ber.read(buffer, errorIndex.next)
-            ?.takeIf { it.tag == Ber.SEQUENCE } ?: return null
-
-        val values = ArrayList<Pair<String, Ber.Element>>()
-        var offset = list.start
-        while (offset < list.start + list.length) {
-            val binding = Ber.read(buffer, offset)?.takeIf { it.tag == Ber.SEQUENCE } ?: break
-            val name = Ber.read(buffer, binding.start) ?: break
-            val value = Ber.read(buffer, name.next) ?: break
-            values.add(Ber.oidText(buffer, name) to value)
-            offset = binding.next
+    /**
+     * Schickt eine PDU mit den passenden Zugangsdaten und gibt die Antwort zurück:
+     * Puffer und das Element der Antwort-PDU darin. Null, wenn die Antwort keine ist.
+     */
+    private fun send(
+        socket: DatagramSocket,
+        address: InetAddress,
+        auth: SnmpAuth,
+        pdu: ByteArray,
+    ): Pair<ByteArray, Ber.Element>? = when (auth) {
+        is SnmpAuth.V3 -> Usm.exchange(socket, address, auth, pdu)
+            .takeIf { it.second.tag == Ber.GET_RESPONSE }
+        is SnmpAuth.V2c -> {
+            val message = Ber.tagged(
+                Ber.SEQUENCE,
+                Ber.integer(1) + Ber.octetString(auth.community) + pdu,  // Version 1 heißt v2c
+            )
+            socket.send(DatagramPacket(message, message.size, address, PORT))
+            // GETBULK-Antworten sind groß; 64 KiB ist die Obergrenze eines UDP-Pakets.
+            val buffer = ByteArray(65535)
+            val response = DatagramPacket(buffer, buffer.size)
+            socket.receive(response)
+            val data = buffer.copyOf(response.length)
+            val envelope = Ber.read(data, 0)?.takeIf { it.tag == Ber.SEQUENCE }
+            val version = envelope?.let { Ber.read(data, it.start) }
+            val community = version?.let { Ber.read(data, it.next) }
+            val answer = community?.let { Ber.read(data, it.next) }?.takeIf { it.tag == Ber.GET_RESPONSE }
+            answer?.let { data to it }
         }
-        if (values.isEmpty()) return null
-
-        fun valueOf(oid: String): Ber.Element? = values.firstOrNull { it.first == oid }?.second
-        val descr = valueOf(OID_SYS_DESCR)
-            ?.takeIf { it.tag == Ber.OCTET_STRING }?.let { Ber.text(buffer, it) }.orEmpty()
-        val objectId = valueOf(OID_SYS_OBJECT_ID)
-            ?.takeIf { it.tag == Ber.OID }?.let { Ber.oidText(buffer, it) }.orEmpty()
-        val name = valueOf(OID_SYS_NAME)
-            ?.takeIf { it.tag == Ber.OCTET_STRING }?.let { Ber.text(buffer, it) }.orEmpty()
-
-        if (descr.isBlank() && objectId.isBlank() && name.isBlank()) return null
-        return SysInfo(community = community, descr = descr, objectId = objectId, name = name)
     }
 
     // ------------------------------------------------------------------ Tabellen lesen
@@ -143,6 +164,10 @@ object Snmp {
         /** Der Teil der OID hinter dem abgefragten Zweig, etwa "5" oder "0.26.107.1.2.3". */
         fun suffixOf(root: String): String = oid.removePrefix("$root.").takeIf { it != oid }.orEmpty()
     }
+
+    /** Wie [walk], mit einer v2c-Community. */
+    fun walk(ip: String, community: String, root: String): List<Row> =
+        walk(ip, SnmpAuth.V2c(community), root)
 
     /**
      * Läuft einen OID-Zweig durch und gibt alle Zeilen darunter zurück.
@@ -154,7 +179,7 @@ object Snmp {
      * Abgebrochen wird, sobald eine OID den Zweig verlässt, nicht mehr wächst, das Gerät das
      * Ende meldet oder eine der Grenzen erreicht ist.
      */
-    fun walk(ip: String, community: String, root: String): List<Row> {
+    fun walk(ip: String, auth: SnmpAuth, root: String): List<Row> {
         val rows = ArrayList<Row>()
         val started = System.currentTimeMillis()
         var current = root
@@ -164,7 +189,7 @@ object Snmp {
             val address = InetAddress.getByName(ip)
             while (rows.size < WALK_MAX_ROWS && System.currentTimeMillis() - started < WALK_MAX_MS) {
                 val answer = runCatching {
-                    exchange(socket, address, community, current, bulk)
+                    exchange(socket, address, auth, current, bulk)
                 }.getOrNull()
                 if (answer == null) {
                     // Erste Anfrage ohne Antwort: vielleicht kennt das Gerät GETBULK nicht.
@@ -202,13 +227,13 @@ object Snmp {
     }
 
     /** Mehrere Zweige nacheinander, als Zuordnung Zweig → Zeilen. */
-    fun walkAll(ip: String, community: String, roots: List<String>): Map<String, List<Row>> =
-        roots.associateWith { runCatching { walk(ip, community, it) }.getOrDefault(emptyList()) }
+    fun walkAll(ip: String, auth: SnmpAuth, roots: List<String>): Map<String, List<Row>> =
+        roots.associateWith { runCatching { walk(ip, auth, it) }.getOrDefault(emptyList()) }
 
     private fun exchange(
         socket: DatagramSocket,
         address: InetAddress,
-        community: String,
+        auth: SnmpAuth,
         from: String,
         bulk: Boolean,
     ): List<Row>? {
@@ -226,28 +251,26 @@ object Snmp {
                 Ber.integer(requestId) + Ber.integer(0) + Ber.integer(0) + varbind,
             )
         }
-        val message = Ber.tagged(
-            Ber.SEQUENCE,
-            Ber.integer(1) + Ber.octetString(community) + pdu,
-        )
-        socket.send(DatagramPacket(message, message.size, address, PORT))
-        // GETBULK-Antworten sind groß; 64 KiB ist die Obergrenze eines UDP-Pakets.
-        val buffer = ByteArray(65535)
-        val response = DatagramPacket(buffer, buffer.size)
-        socket.receive(response)
-        return rowsOf(buffer.copyOf(response.length))
+        val (buffer, response) = send(socket, address, auth, pdu) ?: return null
+        return rowsOf(buffer, response)
     }
 
-    private fun rowsOf(buffer: ByteArray): List<Row>? {
-        val envelope = Ber.read(buffer, 0)?.takeIf { it.tag == Ber.SEQUENCE } ?: return null
-        val version = Ber.read(buffer, envelope.start) ?: return null
-        val communityElement = Ber.read(buffer, version.next) ?: return null
-        val pdu = Ber.read(buffer, communityElement.next)
-            ?.takeIf { it.tag == Ber.GET_RESPONSE } ?: return null
+    /** error-status einer Antwort-PDU: 0 = gut, 16 = authorizationError. */
+    private fun errorStatus(buffer: ByteArray, pdu: Ber.Element): Long? {
         val requestId = Ber.read(buffer, pdu.start) ?: return null
-        val errorStatus = Ber.read(buffer, requestId.next) ?: return null
-        val errorIndex = Ber.read(buffer, errorStatus.next) ?: return null
-        val list = Ber.read(buffer, errorIndex.next)?.takeIf { it.tag == Ber.SEQUENCE } ?: return null
+        val status = Ber.read(buffer, requestId.next) ?: return null
+        return Ber.number(buffer, status)
+    }
+
+    /** Die erste OID in den Variablen einer PDU – bei einem v3-Report der Grund. */
+    internal fun firstOid(buffer: ByteArray, pdu: Ber.Element): String? =
+        rowsOf(buffer, pdu).firstOrNull()?.oid
+
+    private fun rowsOf(buffer: ByteArray, pdu: Ber.Element): List<Row> {
+        val requestId = Ber.read(buffer, pdu.start) ?: return emptyList()
+        val errorStatus = Ber.read(buffer, requestId.next) ?: return emptyList()
+        val errorIndex = Ber.read(buffer, errorStatus.next) ?: return emptyList()
+        val list = Ber.read(buffer, errorIndex.next)?.takeIf { it.tag == Ber.SEQUENCE } ?: return emptyList()
 
         val rows = ArrayList<Row>()
         var offset = list.start
