@@ -11,12 +11,15 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import de.wachtl.scan.model.ScanState
 import de.wachtl.scan.ui.*
+import de.wachtl.scan.wifi.Ap
+import de.wachtl.scan.wifi.HuntTarget
 import de.wachtl.scan.wifi.WifiScanner
 
 class MainActivity : ComponentActivity() {
@@ -45,6 +48,7 @@ fun App(vm: ScanViewModel = viewModel()) {
     val context = LocalContext.current
     val scan by vm.state.collectAsStateWithLifecycle()
     val wifi by vm.wifi.collectAsStateWithLifecycle()
+    val hunt by vm.hunt.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var segment by rememberSaveable { mutableIntStateOf(0) }
     val subnet = remember { vm.subnetLabel() }
@@ -57,17 +61,52 @@ fun App(vm: ScanViewModel = viewModel()) {
     val openUrl: (String) -> Unit = { url ->
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     }
-    val select: (Int) -> Unit = { next -> tab = next; segment = 0 }
+    val select: (Int) -> Unit = { next ->
+        if (hunt.target != null) vm.stopHunt()
+        tab = next
+        segment = 0
+    }
+    val huntAp: (Ap) -> Unit = { ap ->
+        vm.startHunt(
+            HuntTarget(
+                bssid = ap.bssid,
+                ssid = ap.ssid,
+                band = ap.band.label,
+                channel = ap.channel,
+                connected = false,
+            )
+        )
+    }
+    // Der verbundene AP steht nicht mit BSSID in den Verbindungsdaten: der stärkste
+    // AP derselben SSID auf derselben Frequenz ist er mit hoher Sicherheit.
+    val huntConnected: () -> Unit = huntConnected@{
+        val info = wifi.info ?: return@huntConnected
+        val match = wifi.aps
+            .filter { it.ssid == info.ssid && it.freqMhz == info.freqMhz }
+            .maxByOrNull { it.rssi }
+        vm.startHunt(
+            HuntTarget(
+                bssid = match?.bssid ?: "",
+                ssid = info.ssid,
+                band = info.band,
+                channel = info.channel,
+                connected = true,
+            )
+        )
+    }
 
     LaunchedEffect(Unit) { vm.refreshWifi() }
 
+    val hunting = hunt.target != null && tab == 2
     val devices = (scan as? ScanState.Done)?.devices
-    val subtitle = when (tab) {
-        0, 1 -> "$subnet · ${devices?.size ?: 0} Geräte"
-        2 -> wifi.info?.let { "${it.ssid} · ${it.band} · Kanal ${it.channel}" } ?: "nicht im WLAN"
+    val subtitle = when {
+        hunting -> "Empfangsstärke verfolgen"
+        tab == 0 || tab == 1 -> "$subnet · ${devices?.size ?: 0} Geräte"
+        tab == 2 -> wifi.info?.let { "${it.ssid} · ${it.band} · Kanal ${it.channel}" } ?: "nicht im WLAN"
         else -> "aus dem letzten Scan"
     }
     val action: Pair<String, () -> Unit>? = when {
+        hunting -> "Zurück" to { vm.stopHunt() }
         tab == 1 -> "Scannen" to { vm.scan() }
         tab == 2 && segment > 0 -> "Scannen" to { vm.scanWifi() }
         else -> null
@@ -75,20 +114,21 @@ fun App(vm: ScanViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize().background(W.Bg).safeDrawingPadding()) {
         Header(
-            title = TABS[tab].first,
+            title = if (hunting) "Orten" else TABS[tab].first,
             subtitle = subtitle,
             action = action,
-            segments = SEGMENTS[tab].orEmpty(),
+            segments = if (hunting) emptyList() else SEGMENTS[tab].orEmpty(),
             selectedSegment = segment,
             onSegment = { segment = it },
         )
         Box(Modifier.weight(1f)) {
-            when (tab) {
-                0 -> StartScreen(scan, subnet, onScan = { select(1); vm.scan() }, goTo = select)
-                1 -> if (segment == 0) GeraeteScreen(scan, openUrl) else TopologieScreen()
-                2 -> when (segment) {
-                    0 -> VerbindungScreen(wifi.info, wifi.aps)
-                    1 -> FunknetzeScreen(wifi.aps, wifi.hasPermission, askPermission)
+            when {
+                hunting -> HuntScreen(hunt, onReset = { vm.resetHunt() }, onStop = { vm.stopHunt() })
+                tab == 0 -> StartScreen(scan, subnet, onScan = { select(1); vm.scan() }, goTo = select)
+                tab == 1 -> if (segment == 0) GeraeteScreen(scan, openUrl) else TopologieScreen()
+                tab == 2 -> when (segment) {
+                    0 -> VerbindungScreen(wifi.info, wifi.aps, huntConnected)
+                    1 -> FunknetzeScreen(wifi.aps, wifi.hasPermission, askPermission, huntAp)
                     else -> OptimierungScreen(wifi.aps, wifi.info, wifi.hasPermission, askPermission)
                 }
                 else -> BefundeScreen(scan)

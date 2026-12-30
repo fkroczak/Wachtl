@@ -24,6 +24,7 @@ Die App hat unten vier Tabs. Was zusammengehört, liegt im selben Tab als Unterb
 | **WLAN** | Verbindung | Eigene Verbindung: Signal, Kanal, Rate, dBm-Legende |
 | | Funknetze | Alle SSIDs mit ihren Access Points, Kanal, Breite, Verschlüsselung |
 | | Optimierung | Empfehlungen aus den Messwerten, je mit UniFi- und Huawei-Einstellung |
+| | Orten | Einen Access Point suchen: laufende Messung mit wärmer/kälter (siehe unten) |
 | **Befunde** | Liste | Auffällige Dienste aus dem Scan, nach Dringlichkeit |
 | | Zugänge | SNMP-Zugänge und PDF-Bericht (noch nicht umgesetzt) |
 
@@ -57,6 +58,29 @@ Je Access Point: Empfangsstärke (dBm), Kanal, Frequenz, Kanalbreite, Verschlüs
 Daraus leitet der Advisor Empfehlungen ab. Jede nennt **die gemessenen Werte**, **was zu tun ist**
 und **wo es in UniFi bzw. Huawei eingestellt wird**. Die Regeln und die Begründung dahinter stehen
 vollständig im [Handbuch](ANDROID-WLAN-EMPFEHLUNGEN.md).
+
+### Einen Access Point orten
+
+In der Liste der Funknetze einen Access Point antippen, oder unter Verbindung den verbundenen AP.
+Die App misst dann fortlaufend und zeigt den Wert groß an, dazu **wärmer oder kälter** als
+Veränderung der letzten Messwerte, eine Verlaufskurve und den stärksten Punkt seit dem
+Zurücksetzen.
+
+Das Tempo hängt davon ab, welcher AP gesucht wird:
+
+| Ziel | Takt | Warum |
+| --- | --- | --- |
+| verbundener AP | etwa 1 Messwert je Sekunde | die eigene Verbindung wird nicht gedrosselt |
+| jeder andere AP | je Scan, oft deutlich langsamer | Android erlaubt 4 Scans in 2 Minuten |
+
+Steht die Anzeige still, meldet die App das und weist darauf hin, dass sich die Drosselung nur in
+den **Entwickleroptionen des Handys** abschalten lässt („WLAN-Scan-Drosselung"). Aus der App
+heraus geht das nicht.
+
+**Zur Methode:** Aus dBm lässt sich keine Entfernung rechnen – Wände, Metall und Decken
+verfälschen den Wert um 20 dB und mehr. Es zählt nur die Veränderung beim Gehen. Für die Richtung
+einmal um die eigene Achse drehen: der Körper schirmt ab, der stärkste Wert zeigt grob zum Access
+Point. Diese Hinweise stehen auch im Suchmodus selbst.
 
 ---
 
@@ -104,10 +128,47 @@ Zugangs-Bereich umgesetzt ist, und auch dann nur nach ausdrücklicher Freigabe.
 | Befunde aus dem Scan (Telnet, FTP, SMB) | fertig |
 | WLAN-Verbindung, Funknetze, AP-Erkennung | fertig |
 | WLAN-Empfehlungen mit UniFi/Huawei-Bezug | fertig |
+| Access Point orten (wärmer/kälter) | fertig |
+| Raumaufzeichnung auf einem Grundriss | geplant, siehe unten |
 | Topologie-Baum | Beispieldaten, braucht SNMP |
 | SNMP-Zugänge, Standardzugänge prüfen | offen |
 | Speedtest, Sprachtest (MOS) | offen |
 | PDF-Bericht | offen |
+
+---
+
+## Geplant: Raumaufzeichnung
+
+Ziel ist eine Karte je Ebene, die zeigt, **wo wie viele Access Points gleichzeitig laut zu hören
+sind** – genau die Überlappung, die Roaming-Probleme verursacht –, dazu die Abdeckung je AP und
+die Zellgrenzen. Damit lässt sich dem Kunden das Problem zeigen statt vorrechnen.
+
+**Automatisch geht das auf Android nicht.** Es gibt keine brauchbare Innenraum-Ortung: GPS fällt
+in Gebäuden aus, und eine Laufspur aus Schrittzähler und Kompass driftet, weil das Magnetfeld
+neben Stahlträgern, Kabeltrassen und Serverschränken unbrauchbar ist – also genau dort, wo
+gemessen wird. Der Luftdrucksensor kann immerhin einen **Stockwerkwechsel** erkennen (etwa ±1 m)
+und Messpunkte der richtigen Ebene zuordnen.
+
+Der Weg ist deshalb eine geführte Aufzeichnung: Der Consultant tippt an, wo er steht, die App
+schreibt dort alle hörbaren BSSIDs mit dBm mit.
+
+Woher der Grundriss kommt, wenn der Kunde keinen hat – nach Praxistauglichkeit:
+
+1. **Fluchtwegplan abfotografieren.** In gewerblichen Gebäuden hängen Flucht- und Rettungspläne an
+   den Ausgängen. Foto, vier Ecken zum Entzerren antippen, zwei Punkte mit bekanntem Abstand für
+   den Maßstab. Löst das Problem in den meisten Objekten.
+2. **Selbst skizzieren.** Räume als Polygone auf einem Raster, Längen per Laser-Entfernungsmesser
+   oder abgeschritten (Schrittlänge einmal kalibrieren, dann ±5 bis 10 %). Funktioniert auf jedem
+   Gerät.
+3. **Kamera mit ARCore.** Raumecken antippen, die App zieht das Polygon, auf einige Zentimeter
+   genau – aber **raumweise**: nur auf zertifizierten Geräten, braucht Licht und Struktur, und das
+   Tracking reißt durch Türen und dunkle Flure ab. Als Bequemlichkeit auf Punkt 2, nicht als
+   Fundament.
+4. **GPS nur für außen.** Drinnen unbrauchbar, aber gut für den Gebäudeumriss aus OpenStreetMap
+   und die Nordrichtung.
+
+Für WLAN-Optimierung reicht eine Skizze mit den richtigen Räumen, den richtigen Türen und
+Abständen auf etwa 10 % genau. Mehr Genauigkeit ändert an keiner Empfehlung etwas.
 
 ---
 

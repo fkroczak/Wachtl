@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.wifi.ScanResult
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 
 /**
@@ -31,11 +32,16 @@ object WifiScanner {
         }
 
     /** Zuletzt bekannte Umgebung. Leer, wenn die Berechtigung fehlt. */
-    @Suppress("MissingPermission")
-    fun lastResults(context: Context): List<Ap> {
-        if (!hasPermission(context)) return emptyList()
-        val wm = context.applicationContext.getSystemService(WifiManager::class.java) ?: return emptyList()
-        return runCatching { wm.scanResults }.getOrDefault(emptyList()).map { it.toAp() }
+    fun lastResults(context: Context): List<Ap> =
+        raw(context).map { it.toAp() }
+
+    /**
+     * Wie alt der jüngste Messwert ist, in Millisekunden. Bleibt der Wert trotz [requestScan]
+     * stehen, drosselt Android die Scans. null, wenn nichts gemessen wurde.
+     */
+    fun lastScanAgeMs(context: Context): Long? {
+        val newest = raw(context).maxOfOrNull { it.timestamp } ?: return null
+        return SystemClock.elapsedRealtime() - newest / 1000
     }
 
     /** Stößt einen neuen Scan an. Android darf das ablehnen; dann bleiben die alten Werte stehen. */
@@ -44,6 +50,13 @@ object WifiScanner {
         if (!hasPermission(context)) return false
         val wm = context.applicationContext.getSystemService(WifiManager::class.java) ?: return false
         return runCatching { wm.startScan() }.getOrDefault(false)
+    }
+
+    @Suppress("MissingPermission")
+    private fun raw(context: Context): List<ScanResult> {
+        if (!hasPermission(context)) return emptyList()
+        val wm = context.applicationContext.getSystemService(WifiManager::class.java) ?: return emptyList()
+        return runCatching { wm.scanResults }.getOrDefault(emptyList())
     }
 
     private fun ScanResult.toAp(): Ap {

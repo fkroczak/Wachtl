@@ -105,7 +105,7 @@ fun TabBar(tabs: List<Pair<String, ImageVector>>, selected: Int, onSelect: (Int)
         Modifier
             .fillMaxWidth()
             .background(W.Card)
-            .padding(horizontal = 8.dp, top = 6.dp, bottom = 10.dp),
+            .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 10.dp),
     ) {
         tabs.forEachIndexed { i, (label, icon) ->
             val on = i == selected

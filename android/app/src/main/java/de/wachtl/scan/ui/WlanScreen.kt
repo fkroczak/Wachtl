@@ -1,6 +1,7 @@
 package de.wachtl.scan.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,7 +24,7 @@ import de.wachtl.scan.wifi.*
 
 /** Tab WLAN, Bereich Verbindung: was über die eigene Verbindung messbar ist. */
 @Composable
-fun VerbindungScreen(info: WifiInfoSnapshot?, aps: List<Ap>) {
+fun VerbindungScreen(info: WifiInfoSnapshot?, aps: List<Ap>, onHunt: () -> Unit) {
     if (info == null) {
         Hint("Kein WLAN verbunden", "Verbinde das Handy mit dem WLAN, das du prüfen willst.")
         return
@@ -49,6 +50,8 @@ fun VerbindungScreen(info: WifiInfoSnapshot?, aps: List<Ap>) {
             }
             Spacer(Modifier.height(8.dp))
             Text(level.hint, color = W.Muted, fontSize = 13.sp)
+            Spacer(Modifier.height(12.dp))
+            PrimaryButton("Diesen Access Point orten", onClick = onHunt)
         }
 
         SectionTitle("Messwerte")
@@ -96,6 +99,7 @@ fun FunknetzeScreen(
     aps: List<Ap>,
     hasPermission: Boolean,
     onRequestPermission: () -> Unit,
+    onHunt: (Ap) -> Unit,
 ) {
     if (!hasPermission) {
         PermissionCard(onRequestPermission)
@@ -111,9 +115,17 @@ fun FunknetzeScreen(
         contentPadding = PaddingValues(W.Pad),
         verticalArrangement = Arrangement.spacedBy(W.Gap),
     ) {
-        item { SectionTitle("In Reichweite", "${nets.size} Netze · ${aps.size} APs") }
+        item {
+            SectionTitle("In Reichweite", "${nets.size} Netze · ${aps.size} APs")
+            Spacer(Modifier.height(4.dp))
+            Text("Access Point antippen, um ihn zu orten", color = W.Muted, fontSize = 12.sp)
+            Spacer(Modifier.height(4.dp))
+        }
         items(nets) { n ->
-            Card {
+            Card(
+                modifier = if (n.aps.size == 1) Modifier.clickable { onHunt(n.strongest) }
+                else Modifier
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(n.ssid, color = W.Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -130,13 +142,22 @@ fun FunknetzeScreen(
                 if (n.aps.size > 1) {
                     Spacer(Modifier.height(8.dp))
                     n.aps.take(4).forEach { ap ->
-                        Row(Modifier.padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { onHunt(ap) }
+                                .heightIn(min = W.Touch)
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             Text("…" + ap.bssid.takeLast(8), color = W.Muted, fontSize = 12.sp,
                                 modifier = Modifier.width(86.dp))
                             Text("K${ap.channel} · ${ap.widthMhz} MHz", color = W.Muted, fontSize = 12.sp,
                                 modifier = Modifier.weight(1f))
                             Text("${ap.rssi} dBm", color = colorFor(ap.rssi), fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold)
+                            Text("orten ›", color = W.Blue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                     if (n.aps.size > 4) {

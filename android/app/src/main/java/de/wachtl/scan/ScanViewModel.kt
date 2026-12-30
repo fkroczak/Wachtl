@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import de.wachtl.scan.model.ScanState
 import de.wachtl.scan.scan.LanScanner
 import de.wachtl.scan.wifi.Ap
+import de.wachtl.scan.wifi.HuntState
+import de.wachtl.scan.wifi.HuntTarget
 import de.wachtl.scan.wifi.WifiInfoSnapshot
 import de.wachtl.scan.wifi.WifiScanner
 import kotlinx.coroutines.Job
@@ -13,6 +15,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** Was die Oberfläche über das WLAN weiß. */
@@ -30,7 +33,11 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     private val _wifi = MutableStateFlow(WifiState())
     val wifi: StateFlow<WifiState> = _wifi.asStateFlow()
 
+    private val _hunt = MutableStateFlow(HuntState())
+    val hunt: StateFlow<HuntState> = _hunt.asStateFlow()
+
     private var job: Job? = null
+    private var huntJob: Job? = null
 
     fun subnetLabel(): String =
         LanScanner.ownSubnet(getApplication())?.cidr ?: "kein IPv4-Netz"
@@ -83,5 +90,58 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             delay(3000)
             refreshWifi()
         }
+    }
+
+    // ------------------------------------------------------------------ Orten
+    /**
+     * Misst die Empfangsstärke eines Access Points fortlaufend.
+     *
+     * Beim verbundenen AP geht das etwa im Sekundentakt, weil die eigene Verbindung
+     * nicht gedrosselt wird. Für jeden anderen AP braucht es einen vollen Scan, und den
+     * begrenzt Android – dann steht die Anzeige zeitweise still.
+     */
+    fun startHunt(target: HuntTarget) {
+        huntJob?.cancel()
+        _hunt.value = HuntState(target = target)
+        huntJob = viewModelScope.launch {
+            var misses = 0
+            while (true) {
+                val ctx = getApplication<Application>()
+                val rssi = if (target.connected) {
+                    WifiInfoSnapshot.read(ctx)?.rssi
+                } else {
+                    WifiScanner.requestScan(ctx)
+                    WifiScanner.lastResults(ctx)
+                        .firstOrNull { it.bssid.equals(target.bssid, ignoreCase = true) }?.rssi
+                }
+                if (rssi == null) misses++ else misses = 0
+                val lost = misses >= 3
+                val stale = !target.connected &&
+                    (WifiScanner.lastScanAgeMs(ctx) ?: 0L) > 12_000L
+                _hunt.update { s ->
+                    if (rssi == null) {
+                        s.copy(throttled = stale, lost = lost)
+                    } else {
+                        s.copy(
+                            samples = (s.samples + rssi).takeLast(HuntState.WINDOW),
+                            best = maxOf(s.best ?: rssi, rssi),
+                            throttled = stale,
+                            lost = false,
+                        )
+                    }
+                }
+                delay(if (target.connected) 1000L else 1500L)
+            }
+        }
+    }
+
+    fun resetHunt() {
+        _hunt.update { it.copy(samples = emptyList(), best = null, lost = false) }
+    }
+
+    fun stopHunt() {
+        huntJob?.cancel()
+        huntJob = null
+        _hunt.value = HuntState()
     }
 }
