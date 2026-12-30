@@ -32,13 +32,15 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
-
       - uses: gradle/actions/setup-gradle@v4
 
+      # Das Runner-Image bringt das Android-SDK mit; fehlende Plattformen und
+      # Build-Tools lädt das Android-Gradle-Plugin selbst nach.
       - name: Build prüfen
         working-directory: android
-        run: ./gradlew --no-daemon lintDebug assembleDebug
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon lintDebug assembleDebug
 
       - name: APK hochladen
         uses: actions/upload-artifact@v4
