@@ -29,8 +29,9 @@ object WifiScanner {
     enum class Blocker(val title: String, val text: String) {
         Permission(
             "Berechtigung fehlt",
-            "Android gibt die Liste der Funknetze nur frei, wenn die App auf Geräte in der " +
-                "Nähe bzw. den Standort zugreifen darf. Die App ermittelt damit keinen " +
+            "Android gibt die Liste der Funknetze und den Namen des verbundenen Netzes nur " +
+                "frei, wenn die App auf den Standort zugreifen darf; ab Android 13 kommt die " +
+                "Freigabe für Geräte in der Nähe dazu. Die App ermittelt damit keinen " +
                 "Aufenthaltsort, sie liest nur, welche Access Points zu hören sind.",
         ),
         LocationOff(
@@ -52,12 +53,13 @@ object WifiScanner {
      * werden angefragt, weil das System sonst keine Wahl zwischen genau und ungefähr
      * anbieten kann.
      */
-    fun requiredPermissions(): Array<String> =
+    fun requiredPermissions(): Array<String> = buildList {
+        add(Manifest.permission.ACCESS_FINE_LOCATION)
+        add(Manifest.permission.ACCESS_COARSE_LOCATION)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
-        } else {
-            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+            add(Manifest.permission.NEARBY_WIFI_DEVICES)
         }
+    }.toTypedArray()
 
     /**
      * Ob die Liste der Funknetze gelesen werden darf.
@@ -65,15 +67,13 @@ object WifiScanner {
      * Ab Android 10 gibt das System die Liste nur mit der genauen Standortberechtigung
      * heraus; die ungefähre allein genügt dort nicht und liefert eine leere Liste.
      */
-    fun hasPermission(context: Context): Boolean = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+    fun hasPermission(context: Context): Boolean =
+        granted(context, Manifest.permission.ACCESS_FINE_LOCATION)
+
+    /** Ab Android 13 zusaetzlich noetig, damit das System den Scan ueberhaupt ausfuehrt. */
+    fun hasNearby(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             granted(context, Manifest.permission.NEARBY_WIFI_DEVICES)
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
-            granted(context, Manifest.permission.ACCESS_FINE_LOCATION)
-        else ->
-            granted(context, Manifest.permission.ACCESS_FINE_LOCATION) ||
-                granted(context, Manifest.permission.ACCESS_COARSE_LOCATION)
-    }
 
     /** Ob die Standortdienste des Geräts eingeschaltet sind. */
     fun locationEnabled(context: Context): Boolean {
@@ -97,12 +97,36 @@ object WifiScanner {
      * der Consultant den Fehler im Netz statt in den Einstellungen des Handys.
      */
     fun blocker(context: Context): Blocker? = when {
-        !hasPermission(context) -> Blocker.Permission
+        !hasPermission(context) || !hasNearby(context) -> Blocker.Permission
         !wifiEnabled(context) -> Blocker.WifiOff
-        // Ab Android 13 mit NEARBY_WIFI_DEVICES hängt es nicht mehr am Standortschalter;
-        // viele Hersteller verlangen ihn trotzdem, deshalb wird er immer geprüft.
+        // Ohne eingeschaltete Standortdienste liefert Android die Liste auch mit erteilter
+        // Berechtigung leer.
         !locationEnabled(context) -> Blocker.LocationOff
         else -> null
+    }
+
+    /** Was gerade gilt - damit eine leere Liste nicht ohne Erklaerung dasteht. */
+    data class Diagnosis(
+        val fineLocation: Boolean,
+        val nearbyDevices: Boolean,
+        val locationServices: Boolean,
+        val wifiOn: Boolean,
+        val results: Int,
+        val ageMs: Long?,
+        val ssidReadable: Boolean,
+    )
+
+    fun diagnose(context: Context): Diagnosis {
+        val results = lastResults(context)
+        return Diagnosis(
+            fineLocation = granted(context, Manifest.permission.ACCESS_FINE_LOCATION),
+            nearbyDevices = hasNearby(context),
+            locationServices = locationEnabled(context),
+            wifiOn = wifiEnabled(context),
+            results = results.size,
+            ageMs = lastScanAgeMs(context),
+            ssidReadable = results.any { it.ssid.isNotBlank() },
+        )
     }
 
     /** Zuletzt bekannte Umgebung. Leer, wenn die Berechtigung fehlt. */

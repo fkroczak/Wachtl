@@ -67,6 +67,7 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
     val wifi by vm.wifi.collectAsStateWithLifecycle()
     val hunt by vm.hunt.collectAsStateWithLifecycle()
     val communities by vm.communities.collectAsStateWithLifecycle()
+    val topology by vm.topology.collectAsStateWithLifecycle()
     val note by vm.note.collectAsStateWithLifecycle()
     val plan by planVm.ui.collectAsStateWithLifecycle()
 
@@ -182,6 +183,7 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
     val scanning = scan is ScanState.Running
     val action: Pair<String, () -> Unit>? = when {
         hunting -> "Zurück" to { vm.stopHunt() }
+        tab == Tab.Netz && segment == 1 -> "Lesen" to { vm.readTopology() }
         tab == Tab.Netz -> "Scannen" to { vm.scan() }
         tab == Tab.Wlan && segment > 0 -> "Scannen" to { vm.scanWifi() }
         tab == Tab.Befunde -> "Scannen" to { vm.scan() }
@@ -189,6 +191,7 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
     }
     val busy = when {
         hunting -> false
+        tab == Tab.Netz && segment == 1 -> topology.reading
         tab == Tab.Netz || tab == Tab.Befunde -> scanning
         tab == Tab.Wlan -> wifi.scanning
         else -> false
@@ -223,14 +226,19 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
                     onWlan = { goTo(Tab.Wlan, 2) },
                 )
                 tab == Tab.Netz -> if (segment == 0) GeraeteScreen(scan, openUrl)
-                else TopologieScreen(scan, gateway)
+                else TopologieScreen(
+                scan = scan,
+                topology = topology,
+                gateway = gateway,
+                onRead = { vm.readTopology() },
+            )
                 tab == Tab.Wlan -> when (segment) {
                     0 -> VerbindungScreen(wifi.info, wifi.aps, huntConnected)
                     1 -> FunknetzeScreen(
                         aps = wifi.aps,
                         blocker = wifi.blocker,
                         scanning = wifi.scanning,
-                        ageMs = wifi.ageMs,
+                        diagnosis = wifi.diagnosis,
                         onRequestPermission = askPermission,
                         onOpenSettings = openSettings,
                         onHunt = huntAp,
