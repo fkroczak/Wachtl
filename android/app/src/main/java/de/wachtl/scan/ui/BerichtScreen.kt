@@ -41,9 +41,10 @@ fun BerichtScreen(
     onSite: (String) -> Unit,
     onNote: (String) -> Unit,
     onExport: () -> Unit,
+    extraFindings: List<de.wachtl.scan.model.Finding> = emptyList(),
 ) {
     val devices = (scan as? ScanState.Done)?.devices.orEmpty()
-    val findings = findingsFrom(devices)
+    val findings = findingsFrom(devices) + extraFindings
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(W.Pad),

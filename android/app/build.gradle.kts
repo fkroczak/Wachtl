@@ -52,4 +52,6 @@ dependencies {
     implementation(libs.androidx.material3)
     debugImplementation(libs.androidx.ui.tooling)
     testImplementation(libs.junit)
+    // org.json gehört zu Android, ist in Unit-Tests aber nur ein Platzhalter.
+    testImplementation(libs.json)
 }

@@ -138,3 +138,6 @@ val IcServer = icon(
     "M3 14h18v6H3Z m 2 2 v2 h8 v-2 Z",
     evenOdd = true,
 )
+
+/** Pfeil nach links, für Zurück. */
+val IcBack = icon("back", "M14.5 6.4 13.1 5l-7 7 7 7 1.4-1.4L8.9 12Z")

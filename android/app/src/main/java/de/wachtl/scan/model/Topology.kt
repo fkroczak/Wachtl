@@ -70,6 +70,13 @@ data class SwitchTopology(
         (ports.mapNotNull { it.pvid } + ports.flatMap { it.taggedVlans }).distinct().sorted()
 }
 
+/** Wo ein Gerät gesehen wurde: an welchem Switch, an welchem Port, in welchem VLAN. */
+data class Attachment(
+    val switchIp: String,
+    val switchName: String,
+    val port: SwitchPort,
+)
+
 /** Das Ergebnis eines Topologie-Laufs. */
 data class TopologyState(
     val switches: List<SwitchTopology> = emptyList(),
@@ -79,4 +86,30 @@ data class TopologyState(
     val progress: String? = null,
     val error: String? = null,
     val readAt: Long? = null,
-)
+) {
+    /** IP → MAC, umgedreht aus der ARP-Tabelle des Gateways. */
+    val ipToMac: Map<String, String> by lazy {
+        macToIp.entries.associate { (mac, ip) -> ip to mac }
+    }
+
+    /** Die MAC-Adresse eines Geräts, soweit das Gateway sie kennt. */
+    fun macOf(ip: String): String? = ipToMac[ip]
+
+    /**
+     * Wo eine MAC-Adresse an einem Switch gelernt wurde – aber nur an einem Port, der ein
+     * einzelnes Gerät trägt. An einem Uplink steht dieselbe MAC auch, dort sagt sie nichts
+     * über den Standort des Geräts aus.
+     */
+    fun attachmentOf(mac: String?): Attachment? {
+        if (mac == null) return null
+        val needle = mac.lowercase()
+        switches.forEach { sw ->
+            sw.activePorts.filter { !it.isUplink }.forEach { port ->
+                if (port.macs.any { it.lowercase() == needle }) {
+                    return Attachment(sw.ip, sw.name, port)
+                }
+            }
+        }
+        return null
+    }
+}

@@ -16,7 +16,7 @@ import kotlinx.coroutines.withContext
 object TopologyReader {
 
     /** Liest die ARP-Tabelle eines Routers und gibt MAC → IP zurück. */
-    suspend fun arpTable(ip: String, community: String): Map<String, String> =
+    suspend fun arpTable(ip: String, community: SnmpAuth): Map<String, String> =
         withContext(Dispatchers.IO) {
             val out = HashMap<String, String>()
             Snmp.walk(ip, community, Mib.IP_NET_TO_MEDIA_PHYS).forEach { row ->
@@ -36,7 +36,7 @@ object TopologyReader {
      */
     suspend fun read(
         device: Device,
-        community: String,
+        community: SnmpAuth,
         onStep: (String) -> Unit = {},
     ): SwitchTopology = withContext(Dispatchers.IO) {
         val ip = device.ip
@@ -146,7 +146,7 @@ object TopologyReader {
             ip = ip,
             name = device.displayName,
             vendor = device.vendor,
-            community = community,
+            community = community.label,
             ports = ports,
             vlans = vlanNames,
             gaps = gaps,
@@ -172,7 +172,7 @@ object TopologyReader {
         return byLocal[byName ?: ifIndex].orEmpty()
     }
 
-    private fun lldp(ip: String, community: String): Map<Int, List<Neighbour>> {
+    private fun lldp(ip: String, community: SnmpAuth): Map<Int, List<Neighbour>> {
         fun walkIndexed(root: String): Map<String, String> =
             Snmp.walk(ip, community, root).associate { it.suffixOf(root) to it.text }
 
@@ -202,12 +202,12 @@ object TopologyReader {
         return out
     }
 
-    private fun table(ip: String, community: String, root: String): Map<Int, String> =
+    private fun table(ip: String, community: SnmpAuth, root: String): Map<Int, String> =
         Snmp.walk(ip, community, root).mapNotNull { row ->
             row.suffixOf(root).toIntOrNull()?.let { it to row.text }
         }.toMap()
 
-    private fun numbers(ip: String, community: String, root: String): Map<Int, Long> =
+    private fun numbers(ip: String, community: SnmpAuth, root: String): Map<Int, Long> =
         Snmp.walk(ip, community, root).mapNotNull { row ->
             val index = row.suffixOf(root).toIntOrNull() ?: return@mapNotNull null
             val value = row.number ?: return@mapNotNull null
