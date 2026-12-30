@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.LinkAddress
 import de.wachtl.scan.model.Device
 import de.wachtl.scan.model.OpenPort
+import de.wachtl.scan.model.SnmpInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -38,7 +39,13 @@ object LanScanner {
     private const val CONNECT_MS = 350
     private const val PING_MS = 500
 
-    data class Subnet(val prefix: String, val own: String, val cidr: String)
+    data class Subnet(
+        val prefix: String,
+        val own: String,
+        val cidr: String,
+        /** Das Standard-Gateway laut Routing-Tabelle des Handys. */
+        val gateway: String?,
+    )
 
     /** Das eigene IPv4-/24-Netz, oder null wenn das Handy in keinem IPv4-Netz hängt. */
     fun ownSubnet(context: Context): Subnet? {
@@ -49,14 +56,23 @@ object LanScanner {
         } ?: return null
         val ip = addr.address.hostAddress ?: return null
         val prefix = ip.substringBeforeLast(".")
-        return Subnet(prefix, ip, "$prefix.0/24")
+        // Das Gateway steht in der Routing-Tabelle. Besser als jede Vermutung auf .1 oder .254.
+        val gateway = props.routes
+            .firstOrNull { it.isDefaultRoute && it.gateway?.address?.size == 4 }
+            ?.gateway?.hostAddress
+        return Subnet(prefix, ip, "$prefix.0/24", gateway)
     }
 
     /**
      * Scannt [subnet] und meldet den Fortschritt über [onProgress] (erledigt, gesamt, gefunden).
+     *
+     * Zwei Durchgänge: erst Ports und Namen über alle Adressen, danach SNMP auf den Geräten,
+     * bei denen es sich lohnt. SNMP braucht einen eigenen Durchgang, weil es über UDP läuft
+     * und bei Geräten ohne SNMP in einen Zeitablauf rennt.
      */
     suspend fun scan(
         subnet: Subnet,
+        communities: List<String> = Snmp.DEFAULT_COMMUNITIES,
         onProgress: (done: Int, total: Int, found: Int) -> Unit = { _, _, _ -> },
     ): List<Device> = withContext(Dispatchers.IO) {
         val hosts = (1..254).map { "${subnet.prefix}.$it" }
@@ -64,10 +80,10 @@ object LanScanner {
         var done = 0
         val found = java.util.concurrent.atomic.AtomicInteger()
 
-        val devices = coroutineScope {
+        val raw = coroutineScope {
             hosts.map { ip ->
                 async {
-                    val device = gate.withPermit { probe(ip) }
+                    val device = gate.withPermit { probe(ip, subnet.gateway) }
                     synchronized(hosts) {
                         done++
                         if (device != null) found.incrementAndGet()
@@ -76,11 +92,41 @@ object LanScanner {
                     device
                 }
             }.awaitAll()
+        }.filterNotNull()
+
+        // Zweiter Durchgang: SNMP dort, wo ein verwaltbares Gerät zu erwarten ist.
+        val snmpGate = Semaphore(12)
+        val enriched = coroutineScope {
+            raw.map { device ->
+                async {
+                    if (!Classify.worthSnmp(device.name, device.ports)) return@async device
+                    val info = snmpGate.withPermit { Snmp.query(device.ip, communities) }
+                        ?: return@async device
+                    val (kind, source) = Classify.kind(
+                        ip = device.ip,
+                        gatewayIp = subnet.gateway,
+                        hostname = device.name,
+                        ports = device.ports,
+                        snmp = info,
+                    )
+                    device.copy(
+                        kind = kind,
+                        kindSource = source,
+                        vendor = Classify.vendor(device.name, info) ?: device.vendor,
+                        snmp = SnmpInfo(
+                            community = info.community,
+                            name = info.name,
+                            descr = info.descr,
+                            vendor = info.vendor,
+                        ),
+                    )
+                }
+            }.awaitAll()
         }
-        devices.filterNotNull().sortedBy { it.sortKey }
+        enriched.sortedBy { it.sortKey }
     }
 
-    private fun probe(ip: String): Device? {
+    private fun probe(ip: String, gateway: String?): Device? {
         val alive = PROBE.any { canConnect(ip, it) } || ping(ip)
         if (!alive) return null
         val open = PORTS.filter { (p, _) -> canConnect(ip, p) }
@@ -88,10 +134,15 @@ object LanScanner {
         val name = runCatching {
             InetAddress.getByName(ip).canonicalHostName.takeIf { it != ip }
         }.getOrNull()
-        // Geräte mit SNMP und Weboberfläche sind meistens Switches.
-        val isSwitch = open.any { it.port == 161 } ||
-            (open.any { it.port == 23 || it.port == 22 } && open.any { it.service == "http" || it.service == "https" })
-        return Device(ip = ip, name = name, ports = open, isSwitch = isSwitch)
+        val (kind, source) = Classify.kind(ip, gateway, name, open, null)
+        return Device(
+            ip = ip,
+            name = name,
+            vendor = Classify.vendor(name, null),
+            ports = open,
+            kind = kind,
+            kindSource = source,
+        )
     }
 
     private fun canConnect(ip: String, port: Int): Boolean = runCatching {

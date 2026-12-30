@@ -1,13 +1,10 @@
 package de.wachtl.scan.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -16,152 +13,272 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.wachtl.scan.model.Device
+import de.wachtl.scan.model.DeviceKind
 import de.wachtl.scan.model.ScanState
 
+/** Dienste, die im Klartext laufen oder nicht ins Netz gehören. */
+private val RISKY = setOf(21, 23, 445, 139, 5900, 3306, 5432)
+
+/** Tab Netz, Bereich Geräte. */
 @Composable
 fun GeraeteScreen(state: ScanState, onOpenUrl: (String) -> Unit) {
     when (state) {
-        ScanState.Idle -> Hint("Noch nicht gescannt.", "Tippe oben auf Scannen, um das Netz zu durchsuchen.")
-        is ScanState.Failed -> Hint("Scan nicht möglich", state.reason)
-        is ScanState.Running -> Hint(
-            "Scan läuft …",
-            "${state.done} von ${state.total} Adressen geprüft · ${state.found} Geräte gefunden",
+        is ScanState.Idle -> Hint(
+            "Noch nicht gescannt",
+            "Tippe oben auf Scannen. Die App prüft die 254 Adressen deines Netzes.",
         )
-        is ScanState.Done ->
-            if (state.devices.isEmpty()) {
-                Hint("Keine Geräte gefunden", "Im Netz ${state.subnet} hat nichts geantwortet.")
-            } else {
-                LazyColumn(
-                    Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(W.Pad),
-                    verticalArrangement = Arrangement.spacedBy(W.Gap),
-                ) {
-                    item {
-                        SectionTitle("Gefunden", "${state.devices.size} Geräte in ${state.seconds} s")
-                    }
-                    items(state.devices) { d -> DeviceCard(d, onOpenUrl) }
-                }
-            }
-    }
-}
-
-@Composable
-private fun DeviceCard(d: Device, onOpenUrl: (String) -> Unit) {
-    Card {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (d.isSwitch) {
-                IconBox(W.Ok, W.OkBg, 40) { Icon(IcSwitch, null, tint = W.Ok, modifier = Modifier.size(20.dp)) }
-            } else {
-                IconBox(W.Muted, Color(0xFFF1F3F5), 40) { Icon(IcHelp, null, tint = W.Muted, modifier = Modifier.size(20.dp)) }
-            }
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(d.ip, color = W.Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    if (d.isSwitch) Badge("Switch", W.Ok, W.OkBg)
-                }
+        is ScanState.Running -> Column(
+            Modifier.fillMaxSize().padding(W.Pad),
+            verticalArrangement = Arrangement.spacedBy(W.Gap),
+        ) {
+            Card {
+                Text("Scan läuft", color = W.Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Progress(state.done, state.total)
+                Spacer(Modifier.height(8.dp))
                 Text(
-                    d.name ?: "kein Name (kein PTR-Eintrag)",
+                    "${state.done} von ${state.total} Adressen · ${state.found} Geräte gefunden",
                     color = W.Muted, fontSize = 13.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        if (d.ports.isNotEmpty()) {
-            Spacer(Modifier.height(12.dp))
-            FlowPorts(d, onOpenUrl)
-        } else {
-            Spacer(Modifier.height(8.dp))
-            Text("Antwortet, aber kein geprüfter Port offen.", color = W.Muted, fontSize = 12.sp)
-        }
+        is ScanState.Failed -> Hint("Scan nicht möglich", state.reason)
+        is ScanState.Done -> DeviceList(state, onOpenUrl)
     }
 }
 
-/** Ports umbrechend, Web-Ports antippbar. */
 @Composable
-private fun FlowPorts(d: Device, onOpenUrl: (String) -> Unit) {
-    val web = d.ports.filter { it.webUrl(d.ip) != null }
-    val other = d.ports.filter { it.webUrl(d.ip) == null }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        web.chunked(3).forEach { rowPorts ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                rowPorts.forEach { p ->
-                    PortChip("${p.port} · ${p.service}", clickable = true) {
-                        p.webUrl(d.ip)?.let(onOpenUrl)
+private fun Progress(done: Int, total: Int) {
+    val fraction = if (total == 0) 0f else done / total.toFloat()
+    Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(W.Bg)) {
+        Box(
+            Modifier.fillMaxWidth(fraction).fillMaxHeight()
+                .clip(RoundedCornerShape(4.dp)).background(W.Blue)
+        )
+    }
+}
+
+@Composable
+private fun DeviceList(state: ScanState.Done, onOpenUrl: (String) -> Unit) {
+    if (state.devices.isEmpty()) {
+        Hint("Keine Geräte gefunden", "Im Netz ${state.subnet} hat nichts geantwortet.")
+        return
+    }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(W.Pad),
+        verticalArrangement = Arrangement.spacedBy(W.Gap),
+    ) {
+        item {
+            SectionTitle(
+                "Gefunden",
+                "${state.devices.size} Geräte · ${state.seconds} s",
+            )
+        }
+        items(state.devices) { device -> DeviceCard(device, onOpenUrl) }
+    }
+}
+
+@Composable
+private fun DeviceCard(device: Device, onOpenUrl: (String) -> Unit) {
+    val look = lookOf(device.kind)
+    val web = device.ports.filter { it.webUrl(device.ip) != null }
+    val other = device.ports.filter { it.webUrl(device.ip) == null }
+    Card {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            IconBox(look.fg, look.bg) {
+                Icon(look.icon, null, tint = look.fg, modifier = Modifier.size(20.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(device.ip, color = W.Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text(subtitleOf(device), color = W.Muted, fontSize = 13.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            if (device.kind != DeviceKind.Unknown) {
+                Badge(device.kind.label, look.fg, look.bg)
+            }
+        }
+
+        device.snmp?.let { snmp ->
+            Spacer(Modifier.height(10.dp))
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(W.Bg).padding(10.dp)
+            ) {
+                Text(
+                    "SNMP antwortet auf \"${snmp.community}\"",
+                    color = if (snmp.community in listOf("public", "private")) W.Bad else W.Ink,
+                    fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                )
+                if (snmp.descr.isNotBlank()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(snmp.descr, color = W.Muted, fontSize = 12.sp, lineHeight = 17.sp,
+                        maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+
+        if (web.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                web.forEach { port ->
+                    PortChip("${port.port} · ${port.service}", clickable = true) {
+                        port.webUrl(device.ip)?.let(onOpenUrl)
                     }
                 }
             }
         }
         if (other.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            val risky = other.any { it.port in RISKY }
             Text(
                 "Weitere Dienste: " + other.joinToString(" · ") { "${it.port} ${it.service}" },
-                color = if (other.any { it.port == 23 }) W.Bad else W.Muted,
+                color = if (risky) W.Bad else W.Muted,
                 fontSize = 12.sp,
-                fontWeight = if (other.any { it.port == 23 }) FontWeight.Bold else FontWeight.Normal,
+            )
+        }
+        if (web.isEmpty() && other.isEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text("Antwortet, aber kein geprüfter Port offen.", color = W.Muted, fontSize = 13.sp)
+        }
+    }
+}
+
+/**
+ * Tab Netz, Bereich Topologie.
+ *
+ * Gezeigt wird, was die App wirklich weiß: das Gateway aus der Routing-Tabelle und die
+ * Geräte, die sich über SNMP als Infrastruktur zu erkennen geben. Welches Gerät an welchem
+ * Port hängt, steht in der Bridge-MIB und in LLDP – das liest die App noch nicht, und
+ * deshalb behauptet sie es auch nicht.
+ */
+@Composable
+fun TopologieScreen(state: ScanState, gateway: String?) {
+    val devices = (state as? ScanState.Done)?.devices
+    if (devices.isNullOrEmpty()) {
+        Hint("Noch kein Baum", "Scanne zuerst das Netz. Der Baum entsteht aus dem Ergebnis.")
+        return
+    }
+    val gatewayDevice = devices.firstOrNull { it.kind == DeviceKind.Gateway }
+    val infrastructure = devices.filter {
+        it.isInfrastructure && it.ip != gatewayDevice?.ip
+    }
+    val controllers = devices.filter { it.kind == DeviceKind.Controller }
+    val rest = devices.filter {
+        !it.isInfrastructure && it.kind != DeviceKind.Controller
+    }
+    val withSnmp = devices.count { it.snmp != null }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(W.Pad),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            Card {
+                Text("Was hier steht", color = W.Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (withSnmp == 0)
+                        "Kein Gerät hat auf die Standard-Communities geantwortet. Ohne SNMP " +
+                            "lässt sich nicht sagen, welches Gerät an welchem Port hängt. " +
+                            "Trage unter Befunde › Zugänge die richtige Community ein."
+                    else
+                        "$withSnmp Geräte antworten auf SNMP. Welcher Port welches Gerät " +
+                            "trägt, steht in der Bridge-MIB und in LLDP – das liest die App " +
+                            "noch nicht, deshalb stehen die Geräte hier nebeneinander statt " +
+                            "an ihren Ports.",
+                    color = W.Muted, fontSize = 13.sp, lineHeight = 19.sp,
+                )
+            }
+        }
+
+        item { TreeRow(0, IcGlobe, W.Info, W.InfoBg, "Internet · WAN", "über das Gateway") }
+        item {
+            if (gatewayDevice != null) {
+                TreeRow(
+                    1, IcGlobe, W.Info, W.InfoBg,
+                    "${gatewayDevice.displayName} · ${gatewayDevice.ip}",
+                    listOfNotNull(
+                        "Gateway laut Routing-Tabelle",
+                        gatewayDevice.vendor,
+                    ).joinToString(" · "),
+                )
+            } else {
+                TreeRow(
+                    1, IcGlobe, W.Muted, Color(0xFFF1F3F5),
+                    gateway?.let { "Gateway · $it" } ?: "Gateway unbekannt",
+                    if (gateway != null) "antwortet nicht auf den Scan"
+                    else "keine Standardroute gefunden",
+                )
+            }
+        }
+
+        if (infrastructure.isNotEmpty()) {
+            item { Spacer(Modifier.height(4.dp)); SectionTitle("Infrastruktur", "${infrastructure.size}") }
+            items(infrastructure) { device ->
+                val look = lookOf(device.kind)
+                TreeRow(
+                    2, look.icon, look.fg, look.bg,
+                    "${device.displayName} · ${device.ip}",
+                    listOfNotNull(
+                        device.kind.label,
+                        device.vendor,
+                        "erkannt über ${device.kindSource.label}",
+                    ).joinToString(" · "),
+                )
+            }
+        }
+
+        if (controllers.isNotEmpty()) {
+            item { Spacer(Modifier.height(4.dp)); SectionTitle("Verwaltung", "${controllers.size}") }
+            items(controllers) { device ->
+                val look = lookOf(device.kind)
+                TreeRow(
+                    2, look.icon, look.fg, look.bg,
+                    "${device.displayName} · ${device.ip}",
+                    "Controller · erkannt über ${device.kindSource.label}",
+                )
+            }
+        }
+
+        item { Spacer(Modifier.height(4.dp)); SectionTitle("Übrige Geräte", "${rest.size}") }
+        items(rest) { device ->
+            val look = lookOf(device.kind)
+            TreeRow(
+                3, look.icon, look.fg, look.bg,
+                "${device.displayName} · ${device.ip}",
+                if (device.kind == DeviceKind.Unknown) "Art unbekannt"
+                else "${device.kind.label} · erkannt über ${device.kindSource.label}",
             )
         }
     }
 }
 
 @Composable
-fun TopologieScreen() {
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(W.Pad),
-        verticalArrangement = Arrangement.spacedBy(W.Gap),
-    ) {
-        DemoNote("Der Baum entsteht, sobald SNMP-Zugänge hinterlegt sind.")
-        Node(IcGlobe, W.Info, W.InfoBg, "Internet · WAN", "online", 0)
-        Node(null, W.Info, W.InfoBg, "Gateway · .1", "DHCP · 4 VLANs", 1, text = "GW")
-        Node(IcSwitch, W.Ok, W.OkBg, "sw-core · .2", "28 Ports · P25 ⇄ P1 · 10G", 2)
-        Node(IcSwitch, W.Ok, W.OkBg, "sw-acc-1 · .3", "P8 ⇄ P3 · 1G · 18/24 belegt", 3)
-        Node(IcPhone, W.Muted, Color(0xFFF1F3F5), "PC-Empfang · .51", "Port 4 · 1G · VLAN 10", 4)
-        Column(Modifier.padding(start = (3 * 18).dp)) {
-            Card(Modifier.border(1.dp, Color(0xFFE0922F), RoundedCornerShape(W.Radius))) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    IconBox(W.Warn, W.WarnBg) { Icon(IcKey, null, tint = W.Warn, modifier = Modifier.size(20.dp)) }
-                    Column(Modifier.weight(1f)) {
-                        Text("sw-acc-2 · .4", color = W.Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                        Text("Zugang fehlt", color = W.Warn, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Node(
-    icon: androidx.compose.ui.graphics.vector.ImageVector?,
-    fg: Color, bg: Color, title: String, sub: String, depth: Int, text: String? = null,
+private fun TreeRow(
+    depth: Int,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    fg: Color,
+    bg: Color,
+    title: String,
+    subtitle: String,
 ) {
-    Row(Modifier.fillMaxWidth().padding(start = (depth * 18).dp)) {
+    Row(Modifier.fillMaxWidth().padding(start = (depth * 14).dp)) {
         Card {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                IconBox(fg, bg, text = text) {
-                    if (icon != null) Icon(icon, null, tint = fg, modifier = Modifier.size(20.dp))
-                }
+                IconBox(fg, bg) { Icon(icon, null, tint = fg, modifier = Modifier.size(20.dp)) }
                 Column(Modifier.weight(1f)) {
-                    Text(title, color = W.Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    Text(sub, color = W.Muted, fontSize = 12.sp)
+                    Text(title, color = W.Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(subtitle, color = W.Muted, fontSize = 12.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
-    }
-}
-
-@Composable
-fun Hint(title: String, text: String) {
-    Column(
-        Modifier.fillMaxSize().padding(W.Pad * 2),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(title, color = W.Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(8.dp))
-        Text(text, color = W.Muted, fontSize = 14.sp, textAlign = TextAlign.Center, lineHeight = 20.sp)
     }
 }

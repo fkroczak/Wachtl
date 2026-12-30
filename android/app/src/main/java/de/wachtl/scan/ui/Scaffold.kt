@@ -1,11 +1,12 @@
 package de.wachtl.scan.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -16,14 +17,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.material3.Icon
 
-/** Kopf: Titel, Unterzeile, optionale Aktion und darunter die Segment-Leiste. */
+/**
+ * Kopf: Titel, Unterzeile, optionale Aktion und darunter die Segment-Leiste.
+ *
+ * Der dunkle Hintergrund reicht bis unter die Statusleiste. Sonst steht die Uhrzeit des
+ * Systems auf hellem Grund, während Android die Symbole hell zeichnet – weiß auf weiß.
+ */
 @Composable
 fun Header(
     title: String,
     subtitle: String,
     action: Pair<String, () -> Unit>? = null,
+    busy: Boolean = false,
     segments: List<String> = emptyList(),
     selectedSegment: Int = 0,
     onSegment: (Int) -> Unit = {},
@@ -32,6 +38,7 @@ fun Header(
         Modifier
             .fillMaxWidth()
             .background(W.Ink)
+            .windowInsetsPadding(WindowInsets.statusBars)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -43,7 +50,10 @@ fun Header(
             Box(
                 Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)).background(W.Blue),
                 contentAlignment = Alignment.Center,
-            ) { Icon(WachtlMark, contentDescription = "Wachtl", tint = Color.White, modifier = Modifier.size(18.dp)) }
+            ) {
+                Icon(WachtlMark, contentDescription = "Wachtl", tint = Color.White,
+                    modifier = Modifier.size(18.dp))
+            }
             Column(Modifier.weight(1f)) {
                 Text(title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Black,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -51,15 +61,24 @@ fun Header(
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (action != null) {
+                val (click, pressed) = pressable(enabled = !busy, onClick = action.second)
+                val isPressed by pressed
                 Text(
-                    action.first,
+                    if (busy) "läuft …" else action.first,
                     color = Color.White,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(W.Blue)
-                        .clickable { action.second() }
+                        .background(
+                            when {
+                                busy -> W.BlueDisabled
+                                isPressed -> W.BluePressed
+                                else -> W.Blue
+                            }
+                        )
+                        .then(click)
                         .heightIn(min = 40.dp)
                         .padding(horizontal = 14.dp)
                         .wrapContentHeight(Alignment.CenterVertically),
@@ -77,6 +96,8 @@ fun Header(
             ) {
                 segments.forEachIndexed { i, name ->
                     val on = i == selectedSegment
+                    val (click, pressed) = pressable { onSegment(i) }
+                    val isPressed by pressed
                     Text(
                         name,
                         color = if (on) W.Ink else Color(0xFFCDD2D8),
@@ -87,8 +108,14 @@ fun Header(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(9.dp))
-                            .background(if (on) Color.White else Color.Transparent)
-                            .clickable { onSegment(i) }
+                            .background(
+                                when {
+                                    on -> Color.White
+                                    isPressed -> Color(0x33FFFFFF)
+                                    else -> Color.Transparent
+                                }
+                            )
+                            .then(click)
                             .heightIn(min = 36.dp)
                             .wrapContentHeight(Alignment.CenterVertically),
                     )
@@ -98,22 +125,26 @@ fun Header(
     }
 }
 
-/** Untere Navigation mit vier Bereichen. */
+/** Untere Navigation. Liegt über der Gestenleiste des Systems. */
 @Composable
 fun TabBar(tabs: List<Pair<String, ImageVector>>, selected: Int, onSelect: (Int) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
             .background(W.Card)
+            .windowInsetsPadding(WindowInsets.navigationBars)
             .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 10.dp),
     ) {
         tabs.forEachIndexed { i, (label, icon) ->
             val on = i == selected
+            val (click, pressed) = pressable { onSelect(i) }
+            val isPressed by pressed
             Column(
                 Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable { onSelect(i) }
+                    .background(if (isPressed) W.BgPressed else Color.Transparent)
+                    .then(click)
                     .heightIn(min = 52.dp)
                     .padding(vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -131,7 +162,8 @@ fun TabBar(tabs: List<Pair<String, ImageVector>>, selected: Int, onSelect: (Int)
                 }
                 Spacer(Modifier.height(3.dp))
                 Text(label, color = if (on) W.Blue else W.Muted, fontSize = 12.sp,
-                    fontWeight = if (on) FontWeight.Bold else FontWeight.SemiBold)
+                    fontWeight = if (on) FontWeight.Bold else FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

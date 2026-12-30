@@ -20,14 +20,14 @@ Die App hat unten vier Tabs. Was zusammengehört, liegt im selben Tab als Unterb
 | --- | --- | --- |
 | **Start** | – | Kennzahlen, Scan starten, offene Punkte, Hinweis auf den autorisierten Test |
 | **Netz** | Geräte | IP-Liste mit offenen Ports; Tippen auf 80/443/8080 … öffnet den Browser |
-| | Topologie | Baum Gateway → Switches → Geräte (noch Beispieldaten, siehe Stand) |
+| | Topologie | Baum aus dem Scan: Gateway aus der Routing-Tabelle, Infrastruktur über SNMP |
 | **WLAN** | Verbindung | Eigene Verbindung: Signal, Kanal, Rate, dBm-Legende |
 | | Funknetze | Alle SSIDs mit ihren Access Points, Kanal, Breite, Verschlüsselung |
 | | Optimierung | Empfehlungen aus den Messwerten, je mit UniFi- und Huawei-Einstellung |
-| | Orten | Einen Access Point suchen: laufende Messung mit wärmer/kälter (siehe unten) |
+| | Orten | Einen Access Point suchen: Nullmessung, Richtungspfeil, wärmer/kälter (siehe unten) |
 | **Plan** | – | Grundriss aufnehmen und Messpunkte darauf setzen (siehe unten) |
 | **Befunde** | Liste | Auffällige Dienste aus dem Scan, nach Dringlichkeit |
-| | Zugänge | SNMP-Zugänge und PDF-Bericht (noch nicht umgesetzt) |
+| | Zugänge | SNMP-Communities pflegen und prüfen, wer darauf antwortet |
 
 ---
 
@@ -41,7 +41,20 @@ Die App hat unten vier Tabs. Was zusammengehört, liegt im selben Tab als Unterb
 3. Für gefundene Geräte: TCP-Connect auf die Portliste (21, 22, 23, 25, 53, 80, 139, 143, 443, 445,
    515, 554, 631, 993, 1883, 3306, 3389, 5000, 5001, 5432, 5900, 8006, 8080, 8443, 9100).
 4. Name über Reverse-DNS, soweit vorhanden.
-5. Ein Gerät mit SNMP oder mit SSH/Telnet **und** Weboberfläche gilt als Switch.
+5. SNMP-Abfrage (nur bei Geräten, die nach Infrastruktur aussehen): `sysDescr`, `sysObjectID`
+   und `sysName` über SNMPv2c, mit den Communities aus Befunde › Zugänge.
+6. Einstufung in Geräteart, in dieser Reihenfolge:
+
+| Reihenfolge | Grundlage | Beispiel |
+| --- | --- | --- |
+| 1 | Standardroute des Handys | das Gateway steht in der Routing-Tabelle, es wird nicht geraten |
+| 2 | Druckerports 515, 631, 9100 | ein Brother mit Telnet und Weboberfläche ist ein Drucker, kein Switch |
+| 3 | SNMP-`sysDescr` und Hersteller aus `sysObjectID` | „UniFi Switch", „Huawei S5720" |
+| 4 | Hostname-Muster | `TL-SG105PE`, `DGS-…`, `USW-…`, `unifi…`, `DiskStation` |
+| 5 | Offene Ports | 5000/5001 plus 445 deutet auf ein NAS |
+
+Die App zeigt an jedem Gerät, **woher** die Einstufung stammt. Das ist wichtig: Eine Einstufung
+aus einem Hostnamen ist eine Vermutung, eine aus SNMP ist eine Auskunft des Geräts.
 
 Es werden **nur normale TCP-Verbindungen** aufgebaut – kein SYN-Scan, keine Exploits, keine
 Anmeldeversuche. Gescannt wird ausschließlich das Netz, in dem das Handy selbst hängt.
@@ -67,6 +80,21 @@ Die App misst dann fortlaufend und zeigt den Wert groß an, dazu **wärmer oder 
 Veränderung der letzten Messwerte, eine Verlaufskurve und den stärksten Punkt seit dem
 Zurücksetzen.
 
+**Vor dem Suchen die Nullmessung.** Allein die Handhaltung verschiebt die Empfangsstärke um
+mehrere dB – oft mehr als ein paar Schritte. Die App misst deshalb zuerst zehn Werte im Stehen
+und nimmt die Streuung daraus als Schwelle: Erst eine Änderung darüber gilt als „wärmer" oder
+„kälter". Ohne Nullmessung rechnet sie vorsichtig mit ±6 dB.
+
+**Der Richtungspfeil.** „Richtung suchen" antippen und sich langsam einmal im Kreis drehen. Die
+App schreibt je 15-Grad-Sektor den besten Wert mit, der Lagesensor liefert die Blickrichtung.
+Weil der eigene Körper den Access Point abschirmt, zeigt die stärkste Richtung zu ihm. Danach
+steht ein Pfeil auf der Kompassscheibe, der beim Drehen des Handys im Raum stehen bleibt.
+
+Der Pfeil wird nur dann als **deutlich** ausgewiesen, wenn der Unterschied zwischen bester und
+schlechtester Richtung die eigene Streuung um mindestens 2 dB übersteigt. Sonst meldet die App
+offen, dass keine Richtung erkennbar ist – das passiert bei sehr nahem AP, bei einem AP über der
+Decke und bei starken Reflexionen.
+
 Das Tempo hängt davon ab, welcher AP gesucht wird:
 
 | Ziel | Takt | Warum |
@@ -79,9 +107,31 @@ den **Entwickleroptionen des Handys** abschalten lässt („WLAN-Scan-Drosselung
 heraus geht das nicht.
 
 **Zur Methode:** Aus dBm lässt sich keine Entfernung rechnen – Wände, Metall und Decken
-verfälschen den Wert um 20 dB und mehr. Es zählt nur die Veränderung beim Gehen. Für die Richtung
-einmal um die eigene Achse drehen: der Körper schirmt ab, der stärkste Wert zeigt grob zum Access
-Point. Diese Hinweise stehen auch im Suchmodus selbst.
+verfälschen den Wert um 20 dB und mehr. Es zählt nur die Veränderung beim Gehen und die Richtung
+aus der Körperabschirmung. Der Lagesensor nutzt Kreisel, Beschleunigung und Magnetfeld; neben
+Stahlträgern und Serverschränken ist die Nordrichtung unzuverlässig, für eine Drehung auf der
+Stelle zählen aber nur die Winkel zueinander. Diese Hinweise stehen auch im Suchmodus selbst.
+
+---
+
+## Netzbaum (Tab Netz → Topologie)
+
+Der Baum zeigt nur, was die App wirklich weiß:
+
+* **Gateway** aus der Standardroute des Handys, nicht geraten.
+* **Infrastruktur** – alles, was sich über SNMP oder über eindeutige Hostnamen als Switch,
+  Access Point oder Controller zu erkennen gibt.
+* **Übrige Geräte** darunter, mit ihrer Geräteart.
+
+**Welcher Port welches Gerät trägt, steht noch nicht im Baum.** Dafür braucht es einen Walk über
+die Bridge-MIB (`dot1dTpFdbPort`) und über LLDP (`lldpRemTable`), und die VLANs über
+`dot1qVlanStaticName`. Das liest die App noch nicht, und deshalb behauptet sie es auch nicht –
+die Geräte stehen nebeneinander statt an ihren Ports.
+
+Antwortet kein Gerät auf SNMP, sagt der Baum das und verweist auf Befunde › Zugänge. Dort lässt
+sich eine eigene Community eintragen; sie bleibt nur im Arbeitsspeicher und wird nicht abgelegt.
+Bei UniFi wird SNMP im Netzwerk-Controller unter Einstellungen › System gesetzt, bei Huawei mit
+`snmp-agent community read <name>`.
 
 ---
 
@@ -137,11 +187,14 @@ Zugangs-Bereich umgesetzt ist, und auch dann nur nach ausdrücklicher Freigabe.
 | Befunde aus dem Scan (Telnet, FTP, SMB) | fertig |
 | WLAN-Verbindung, Funknetze, AP-Erkennung | fertig |
 | WLAN-Empfehlungen mit UniFi/Huawei-Bezug | fertig |
-| Access Point orten (wärmer/kälter) | fertig |
+| Access Point orten: Nullmessung, Richtungspfeil, wärmer/kälter | fertig |
 | Grundriss aus Foto, Messpunkte, Überlappungskarte | fertig |
 | Grundriss selbst skizzieren, ARCore | offen |
-| Topologie-Baum | Beispieldaten, braucht SNMP |
-| SNMP-Zugänge, Standardzugänge prüfen | offen |
+| Geräteerkennung über Routing-Tabelle, SNMP, Hostname, Ports | fertig |
+| SNMP-Zugänge pflegen und prüfen (SNMPv2c, lesend) | fertig |
+| Topologie-Baum aus echten Daten | fertig, ohne Port-Zuordnung |
+| Port- und VLAN-Zuordnung über Bridge-MIB und LLDP | offen |
+| SNMPv3 | offen |
 | Speedtest, Sprachtest (MOS) | offen |
 | PDF-Bericht | offen |
 

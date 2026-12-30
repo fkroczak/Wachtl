@@ -97,16 +97,24 @@ fun VerbindungScreen(info: WifiInfoSnapshot?, aps: List<Ap>, onHunt: () -> Unit)
 @Composable
 fun FunknetzeScreen(
     aps: List<Ap>,
-    hasPermission: Boolean,
+    blocker: WifiScanner.Blocker?,
+    scanning: Boolean,
+    ageMs: Long?,
     onRequestPermission: () -> Unit,
+    onOpenSettings: (WifiScanner.Blocker) -> Unit,
     onHunt: (Ap) -> Unit,
 ) {
-    if (!hasPermission) {
-        PermissionCard(onRequestPermission)
+    if (blocker != null) {
+        BlockerCard(blocker, onRequestPermission, onOpenSettings)
         return
     }
     if (aps.isEmpty()) {
-        Hint("Noch keine Funknetze", "Tippe oben auf Scannen. Android liefert die Liste nach wenigen Sekunden.")
+        Hint(
+            if (scanning) "Scan läuft" else "Noch keine Funknetze",
+            if (scanning) "Android misst gerade. Das dauert einige Sekunden."
+            else "Tippe oben auf Scannen. Wenn danach nichts erscheint, hat Android den " +
+                "Scan abgelehnt: Es erlaubt nur etwa vier Scans in zwei Minuten.",
+        )
         return
     }
     val nets = WifiAdvisor.networks(aps)
@@ -174,11 +182,12 @@ fun FunknetzeScreen(
 fun OptimierungScreen(
     aps: List<Ap>,
     info: WifiInfoSnapshot?,
-    hasPermission: Boolean,
+    blocker: WifiScanner.Blocker?,
     onRequestPermission: () -> Unit,
+    onOpenSettings: (WifiScanner.Blocker) -> Unit,
 ) {
-    if (!hasPermission) {
-        PermissionCard(onRequestPermission)
+    if (blocker != null) {
+        BlockerCard(blocker, onRequestPermission, onOpenSettings)
         return
     }
     val advice = WifiAdvisor.advise(aps, info?.ssid, info?.rssi)
@@ -243,23 +252,35 @@ private fun Labelled(label: String, text: String) {
     }
 }
 
+/**
+ * Sagt genau, warum keine Funknetze zu sehen sind, und führt zur passenden Einstellung.
+ *
+ * Eine leere Liste ohne Erklärung ist die schlechteste Auskunft: Dann sucht man den Fehler
+ * im Netz, obwohl ein Schalter im Handy zu ist.
+ */
 @Composable
-private fun PermissionCard(onRequest: () -> Unit) {
+private fun BlockerCard(
+    blocker: WifiScanner.Blocker,
+    onRequest: () -> Unit,
+    onOpenSettings: (WifiScanner.Blocker) -> Unit,
+) {
     Column(
         Modifier.fillMaxSize().padding(W.Pad),
         verticalArrangement = Arrangement.spacedBy(W.Gap),
     ) {
         Card {
-            Text("Berechtigung nötig", color = W.Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text(blocker.title, color = W.Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
-            Text(
-                "Android gibt die Liste der Funknetze nur frei, wenn die App auf Geräte in der Nähe " +
-                    "bzw. den Standort zugreifen darf. Die App ermittelt damit keinen Aufenthaltsort, " +
-                    "sie liest nur, welche Access Points zu hören sind.",
-                color = W.Muted, fontSize = 13.sp, lineHeight = 19.sp,
-            )
+            Text(blocker.text, color = W.Muted, fontSize = 13.sp, lineHeight = 19.sp)
             Spacer(Modifier.height(12.dp))
-            PrimaryButton("Berechtigung erteilen", onClick = onRequest)
+            when (blocker) {
+                WifiScanner.Blocker.Permission ->
+                    PrimaryButton("Berechtigung erteilen", onClick = onRequest)
+                WifiScanner.Blocker.LocationOff ->
+                    PrimaryButton("Standorteinstellungen öffnen") { onOpenSettings(blocker) }
+                WifiScanner.Blocker.WifiOff ->
+                    PrimaryButton("WLAN-Einstellungen öffnen") { onOpenSettings(blocker) }
+            }
         }
     }
 }

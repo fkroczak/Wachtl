@@ -1,13 +1,20 @@
 package de.wachtl.scan.wifi
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.wifi.ScanResult
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 
 /**
  * Liest die WLAN-Scan-Ergebnisse von Android.
@@ -18,11 +25,32 @@ import androidx.core.content.ContextCompat
  */
 object WifiScanner {
 
+    /** Warum die Liste der Funknetze leer bleibt. */
+    enum class Blocker(val title: String, val text: String) {
+        Permission(
+            "Berechtigung fehlt",
+            "Android gibt die Liste der Funknetze nur frei, wenn die App auf Geräte in der " +
+                "Nähe bzw. den Standort zugreifen darf. Die App ermittelt damit keinen " +
+                "Aufenthaltsort, sie liest nur, welche Access Points zu hören sind.",
+        ),
+        LocationOff(
+            "Standortdienste sind aus",
+            "Auch mit erteilter Berechtigung liefert Android die Liste der Funknetze nur, " +
+                "wenn die Standortdienste des Geräts eingeschaltet sind. Das ist eine " +
+                "Systemeinstellung, die die App nicht setzen kann.",
+        ),
+        WifiOff(
+            "WLAN ist aus",
+            "Schalte das WLAN ein. Ohne eingeschaltetes Funkmodul kann Android nicht scannen.",
+        ),
+    }
+
     /**
      * Berechtigungen, die für Scan-Ergebnisse nötig sind.
      *
-     * Ab Android 13 reicht NEARBY_WIFI_DEVICES. Davor hängt es am Standort: Beide Stufen werden
-     * angefragt, weil das System sonst keine Wahl zwischen genau und ungefähr anbieten kann.
+     * Ab Android 13 reicht NEARBY_WIFI_DEVICES. Davor hängt es am Standort: Beide Stufen
+     * werden angefragt, weil das System sonst keine Wahl zwischen genau und ungefähr
+     * anbieten kann.
      */
     fun requiredPermissions(): Array<String> =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -34,8 +62,8 @@ object WifiScanner {
     /**
      * Ob die Liste der Funknetze gelesen werden darf.
      *
-     * Ab Android 10 gibt das System die Liste nur mit der genauen Standortberechtigung heraus;
-     * die ungefähre allein genügt dort nicht und liefert eine leere Liste.
+     * Ab Android 10 gibt das System die Liste nur mit der genauen Standortberechtigung
+     * heraus; die ungefähre allein genügt dort nicht und liefert eine leere Liste.
      */
     fun hasPermission(context: Context): Boolean = when {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
@@ -47,12 +75,38 @@ object WifiScanner {
                 granted(context, Manifest.permission.ACCESS_COARSE_LOCATION)
     }
 
-    private fun granted(context: Context, permission: String): Boolean =
-        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    /** Ob die Standortdienste des Geräts eingeschaltet sind. */
+    fun locationEnabled(context: Context): Boolean {
+        val manager = context.getSystemService(LocationManager::class.java) ?: return true
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) manager.isLocationEnabled
+            else manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) ||
+                manager.isProviderEnabled(LocationManager.GPS_PROVIDER)
+        }.getOrDefault(true)
+    }
+
+    fun wifiEnabled(context: Context): Boolean {
+        val wm = context.applicationContext.getSystemService(WifiManager::class.java) ?: return true
+        return runCatching { wm.isWifiEnabled }.getOrDefault(true)
+    }
+
+    /**
+     * Was einem Scan gerade im Weg steht, oder null wenn nichts.
+     *
+     * Lieber genau sagen, warum nichts kommt, als eine leere Liste zeigen – sonst sucht
+     * der Consultant den Fehler im Netz statt in den Einstellungen des Handys.
+     */
+    fun blocker(context: Context): Blocker? = when {
+        !hasPermission(context) -> Blocker.Permission
+        !wifiEnabled(context) -> Blocker.WifiOff
+        // Ab Android 13 mit NEARBY_WIFI_DEVICES hängt es nicht mehr am Standortschalter;
+        // viele Hersteller verlangen ihn trotzdem, deshalb wird er immer geprüft.
+        !locationEnabled(context) -> Blocker.LocationOff
+        else -> null
+    }
 
     /** Zuletzt bekannte Umgebung. Leer, wenn die Berechtigung fehlt. */
-    fun lastResults(context: Context): List<Ap> =
-        raw(context).map { it.toAp() }
+    fun lastResults(context: Context): List<Ap> = raw(context).map { it.toAp() }
 
     /**
      * Wie alt der jüngste Messwert ist, in Millisekunden. Bleibt der Wert trotz [requestScan]
@@ -70,6 +124,33 @@ object WifiScanner {
         val wm = context.applicationContext.getSystemService(WifiManager::class.java) ?: return false
         return runCatching { wm.startScan() }.getOrDefault(false)
     }
+
+    /**
+     * Meldet sich, sobald Android neue Scan-Ergebnisse hat.
+     *
+     * Besser als eine feste Wartezeit: Ein Scan kann zwei Sekunden dauern oder zehn, und
+     * wenn Android ihn ablehnt, kommt gar nichts – dann bleibt die Anzeige wenigstens ehrlich.
+     */
+    fun scanResults(context: Context): Flow<List<Ap>> = callbackFlow {
+        val app = context.applicationContext
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                trySend(lastResults(app))
+            }
+        }
+        val filter = IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            app.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            app.registerReceiver(receiver, filter)
+        }
+        trySend(lastResults(app))
+        awaitClose { runCatching { app.unregisterReceiver(receiver) } }
+    }
+
+    private fun granted(context: Context, permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
     @Suppress("MissingPermission")
     private fun raw(context: Context): List<ScanResult> {
