@@ -1,11 +1,14 @@
 package de.wachtl.scan
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import de.wachtl.scan.model.DeviceKind
 import de.wachtl.scan.model.ScanState
+import de.wachtl.scan.model.SnmpInfo
 import de.wachtl.scan.model.TopologyState
+import de.wachtl.scan.scan.Classify
 import de.wachtl.scan.scan.LanScanner
 import de.wachtl.scan.scan.Snmp
 import de.wachtl.scan.scan.TopologyReader
@@ -19,7 +22,9 @@ import de.wachtl.scan.wifi.HuntMode
 import de.wachtl.scan.wifi.HuntState
 import de.wachtl.scan.wifi.HuntTarget
 import de.wachtl.scan.wifi.WifiInfoSnapshot
+import de.wachtl.scan.wifi.ScanBudget
 import de.wachtl.scan.wifi.WifiScanner
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +32,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Was die Oberfläche über das WLAN weiß. */
 data class WifiState(
@@ -40,6 +46,8 @@ data class WifiState(
     /** Was gerade gilt – wird gezeigt, wenn die Liste leer bleibt. */
     val diagnosis: WifiScanner.Diagnosis? = null,
     val scanning: Boolean = false,
+    /** Wie lange Androids Drosselung den nächsten Scan noch sperrt, in Millisekunden. */
+    val scanCooldownMs: Long = 0,
 )
 
 class ScanViewModel(app: Application) : AndroidViewModel(app) {
@@ -64,6 +72,18 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     private val _topology = MutableStateFlow(TopologyState())
     val topology: StateFlow<TopologyState> = _topology.asStateFlow()
 
+    /** Welches Gerät gerade im Detail offen ist (IP), oder null. */
+    private val _selectedIp = MutableStateFlow<String?>(null)
+    val selectedIp: StateFlow<String?> = _selectedIp.asStateFlow()
+
+    /** Eigene SNMP-Community je Gerät (IP → Community). Nur im Speicher. */
+    private val _deviceCommunities = MutableStateFlow<Map<String, String>>(emptyMap())
+    val deviceCommunities: StateFlow<Map<String, String>> = _deviceCommunities.asStateFlow()
+
+    /** Ob der Scan zusätzlich die gängigen Standard-Communities durchprobiert. */
+    private val _probeDefaults = MutableStateFlow(false)
+    val probeDefaults: StateFlow<Boolean> = _probeDefaults.asStateFlow()
+
     private val _speed = MutableStateFlow(SpeedState())
     val speed: StateFlow<SpeedState> = _speed.asStateFlow()
 
@@ -83,6 +103,10 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     private var huntJob: Job? = null
     private var headingJob: Job? = null
     private var wifiJob: Job? = null
+    private var tickerJob: Job? = null
+
+    /** Zeitpunkte der angestoßenen WLAN-Scans, für Androids Vier-in-zwei-Minuten-Grenze. */
+    private var scanTimes = emptyList<Long>()
 
     /** Läuft gerade ein Scan oder eine SNMP-Prüfung? */
     val busy: Boolean get() = job?.isActive == true
@@ -115,11 +139,12 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         say("Scan gestartet.")
+        val tryCommunities = communitiesForScan()
         job = viewModelScope.launch {
             val started = System.currentTimeMillis()
             _state.value = ScanState.Running(0, 254, 0)
             runCatching {
-                LanScanner.scan(subnet, _communities.value) { done, total, found ->
+                LanScanner.scan(subnet, tryCommunities) { done, total, found ->
                     _state.value = ScanState.Running(done, total, found)
                 }
             }.onSuccess { devices ->
@@ -225,6 +250,10 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
      * Adresstabelle, VLANs und LLDP dauert je Gerät einige Sekunden, und oft will man nur
      * schnell wissen, was im Netz hängt.
      */
+    /** Die Community, mit der ein Gerät gelesen wird: eigene zuerst, sonst die vom Scan. */
+    private fun communityFor(device: de.wachtl.scan.model.Device): String =
+        _deviceCommunities.value[device.ip] ?: device.snmp?.community ?: "public"
+
     fun readTopology() {
         if (topologyJob?.isActive == true) return
         val done = _state.value as? ScanState.Done ?: run {
@@ -248,11 +277,11 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val macToIp = gateway?.let { device ->
                     _topology.update { it.copy(progress = "ARP-Tabelle des Gateways") }
-                    TopologyReader.arpTable(device.ip, device.snmp!!.community)
+                    TopologyReader.arpTable(device.ip, communityFor(device))
                 }.orEmpty()
 
                 val read = switches.mapIndexed { index, device ->
-                    TopologyReader.read(device, device.snmp!!.community) { step ->
+                    TopologyReader.read(device, communityFor(device)) { step ->
                         _topology.update {
                             it.copy(
                                 progress = "${device.displayName} " +
@@ -280,6 +309,62 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ------------------------------------------------------------------ Zugänge
+    /** Alle Communities, die ein Scan versucht: eingetragene, Geräte-eigene, optional Standard. */
+    private fun communitiesForScan(): List<String> {
+        val base = _communities.value + _deviceCommunities.value.values
+        val withDefaults = if (_probeDefaults.value) base + Snmp.COMMON_COMMUNITIES else base
+        return withDefaults.distinct()
+    }
+
+    fun setProbeDefaults(on: Boolean) {
+        _probeDefaults.value = on
+        say(if (on) "Standard-Communities werden mitprobiert." else "Nur eingetragene Communities.")
+    }
+
+    fun openDevice(ip: String) { _selectedIp.value = ip }
+    fun closeDevice() { _selectedIp.value = null }
+
+    /**
+     * Trägt für ein einzelnes Gerät eine Community ein und prüft sie sofort.
+     *
+     * Dafür ist der Weg über die globale Liste zu grob: Ein Switch mit eigener Lese-Community
+     * soll gezielt damit angesprochen werden, ohne jedes andere Gerät damit zu behelligen.
+     */
+    fun setDeviceCommunity(ip: String, communityRaw: String) {
+        val community = communityRaw.trim()
+        if (community.isBlank()) return
+        _deviceCommunities.update { it + (ip to community) }
+        say("Prüfe $ip …")
+        viewModelScope.launch {
+            val info = withContext(Dispatchers.IO) { Snmp.query(ip, listOf(community)) }
+            if (info == null) {
+                say("$ip antwortet nicht auf diese Angabe.")
+                return@launch
+            }
+            val gateway = gatewayIp()
+            _state.update { st ->
+                if (st !is ScanState.Done) st
+                else st.copy(devices = st.devices.map { d ->
+                    if (d.ip != ip) d else {
+                        val (kind, source) = Classify.kind(d.ip, gateway, d.name, d.ports, info)
+                        d.copy(
+                            kind = kind,
+                            kindSource = source,
+                            vendor = Classify.vendor(d.name, info) ?: d.vendor,
+                            snmp = SnmpInfo(info.community, info.name, info.descr, info.vendor),
+                        )
+                    }
+                })
+            }
+            say("$ip antwortet jetzt auf SNMP.")
+        }
+    }
+
+    fun clearDeviceCommunity(ip: String) {
+        _deviceCommunities.update { it - ip }
+        say("Geräte-Community entfernt.")
+    }
+
     fun addCommunity(value: String) {
         val clean = value.trim()
         if (clean.isBlank() || clean in _communities.value) {
@@ -318,6 +403,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
      * Scan-Ergebnisse vorliegen. Eine feste Wartezeit würde mal zu früh, mal zu spät lesen.
      */
     fun watchWifi() {
+        startTicker()
         if (wifiJob?.isActive == true) return
         wifiJob = viewModelScope.launch {
             WifiScanner.scanResults(getApplication()).collect { aps ->
@@ -340,6 +426,26 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     fun stopWatchingWifi() {
         wifiJob?.cancel()
         wifiJob = null
+        tickerJob?.cancel()
+        tickerJob = null
+    }
+
+    /** Hält Alter des Messwerts und Countdown der Drosselung sekündlich aktuell. */
+    private fun startTicker() {
+        if (tickerJob?.isActive == true) return
+        tickerJob = viewModelScope.launch {
+            while (true) {
+                delay(1000)
+                val ctx = getApplication<Application>()
+                val now = SystemClock.elapsedRealtime()
+                _wifi.update {
+                    it.copy(
+                        ageMs = WifiScanner.lastScanAgeMs(ctx),
+                        scanCooldownMs = ScanBudget.waitMs(scanTimes, now),
+                    )
+                }
+            }
+        }
     }
 
     /**
@@ -356,9 +462,24 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             say(blocker.title)
             return
         }
+        val now = SystemClock.elapsedRealtime()
+        val wait = ScanBudget.waitMs(scanTimes, now)
+        if (wait > 0) {
+            // Nicht Android ablehnen lassen und als Fehler zeigen, sondern sagen, wann es
+            // wieder geht. Die zuletzt gelesene Liste bleibt stehen.
+            _wifi.update { it.copy(scanCooldownMs = wait) }
+            say("Android drosselt WLAN-Scans – nächster in ${(wait + 999) / 1000} s.")
+            return
+        }
+        scanTimes = ScanBudget.trim(scanTimes + now, now)
         val accepted = WifiScanner.requestScan(ctx)
-        _wifi.update { it.copy(scanning = accepted) }
-        say(if (accepted) "Scan angestoßen." else "Android hat den Scan abgelehnt.")
+        _wifi.update {
+            it.copy(scanning = accepted, scanCooldownMs = ScanBudget.waitMs(scanTimes, now))
+        }
+        say(
+            if (accepted) "Scan läuft …"
+            else "Android nimmt den Scan gerade nicht an – zeige die letzte Messung."
+        )
         viewModelScope.launch {
             delay(8000)
             _wifi.update { it.copy(scanning = false) }

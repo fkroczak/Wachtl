@@ -40,6 +40,23 @@ data class Ap(
     /** Das Funkmodul: bei mehreren SSIDs eines APs sind die ersten fünf Byte der BSSID gleich. */
     val radioId: String get() = bssid.lowercase().substringBeforeLast(":")
 
+    /**
+     * Das physische Gerät hinter mehreren BSSIDs, geschätzt aus der Struktur der Adresse.
+     *
+     * Ein Access Point sendet je Band und je SSID eine eigene BSSID. Hersteller leiten diese
+     * aus der Grundadresse ab: Sie setzen im ersten Byte das Bit für "lokal vergeben" und
+     * zählen im letzten Byte hoch. Darum taugen weder das erste noch das letzte Byte zur
+     * Unterscheidung der Geräte – die mittleren vier schon. UniFi gruppiert genauso: die
+     * 2,4- und die 5-GHz-BSSID eines APs teilen sich diese vier Byte.
+     *
+     * Das ist eine Schätzung aus dem, was in der Luft liegt, nicht die Wahrheit aus dem
+     * Controller. In seltenen Fällen kann sie zwei Geräte zusammenfassen oder eines trennen.
+     */
+    val deviceId: String get() {
+        val bytes = bssid.lowercase().split(":")
+        return if (bytes.size == 6) bytes.subList(1, 5).joinToString(":") else bssid.lowercase()
+    }
+
     val isHidden: Boolean get() = ssid.isBlank()
 }
 
@@ -73,11 +90,46 @@ enum class SignalLevel(val label: String, val hint: String) {
     }
 }
 
+/**
+ * Ein physischer Access Point: ein Gerät, das auf einem oder mehreren Bändern sendet.
+ *
+ * Die zwei Funkmodule eines APs (2,4 und 5 GHz) sind ein Gerät, nicht zwei. Fürs Umbuchen
+ * und für die Überlappung zählt das Gerät, nicht die Zahl seiner BSSIDs.
+ */
+data class AccessPoint(val deviceId: String, val radios: List<Ap>) {
+    val strongest: Ap get() = radios.maxBy { it.rssi }
+    val bands: List<Band> get() = radios.map { it.band }.distinct().sortedBy { it.ordinal }
+
+    /** Das Funkmodul dieses Geräts auf einem Band, oder null. */
+    fun on(band: Band): Ap? = radios.filter { it.band == band }.maxByOrNull { it.rssi }
+
+    /** Kurzkennung fürs Auge: die vier mittleren Byte der Adresse. */
+    val label: String get() = deviceId
+}
+
 /** Alle BSSIDs einer SSID – aus Beratersicht "ein WLAN mit N Access Points". */
 data class Network(val ssid: String, val aps: List<Ap>) {
     val strongest: Ap get() = aps.maxBy { it.rssi }
     val bands: List<Band> get() = aps.map { it.band }.distinct().sortedBy { it.ordinal }
     val radios: Int get() = aps.map { it.radioId }.distinct().size
+
+    /** Die physischen Access Points dieser SSID, stärkster zuerst. */
+    val accessPoints: List<AccessPoint> get() = aps.groupBy { it.deviceId }
+        .map { (id, list) -> AccessPoint(id, list.sortedByDescending { it.rssi }) }
+        .sortedByDescending { it.strongest.rssi }
+
     /** APs, die hier gleichzeitig gut zu hören sind – das Maß für die Überlappung. */
     fun apsAbove(dbm: Int): List<Ap> = aps.filter { it.rssi >= dbm }
+
+    /**
+     * Physische Access Points, die auf [band] hier über [dbm] zu hören sind.
+     *
+     * Überlappung ist eine Frage je Band: 2,4 und 5 GHz stören sich nicht gegenseitig.
+     * Darum erst auf ein Band einschränken, dann die Geräte zählen – nicht die BSSIDs.
+     */
+    fun devicesAbove(band: Band, dbm: Int): List<AccessPoint> = aps
+        .filter { it.band == band && it.rssi >= dbm }
+        .groupBy { it.deviceId }
+        .map { (id, list) -> AccessPoint(id, list.sortedByDescending { it.rssi }) }
+        .sortedByDescending { it.strongest.rssi }
 }

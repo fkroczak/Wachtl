@@ -1,6 +1,7 @@
 package de.wachtl.scan.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -25,7 +26,7 @@ private val RISKY = setOf(21, 23, 445, 139, 5900, 3306, 5432)
 
 /** Tab Netz, Bereich Geräte. */
 @Composable
-fun GeraeteScreen(state: ScanState, onOpenUrl: (String) -> Unit) {
+fun GeraeteScreen(state: ScanState, onOpenUrl: (String) -> Unit, onOpen: (String) -> Unit) {
     when (state) {
         is ScanState.Idle -> Hint(
             "Noch nicht gescannt",
@@ -47,7 +48,7 @@ fun GeraeteScreen(state: ScanState, onOpenUrl: (String) -> Unit) {
             }
         }
         is ScanState.Failed -> Hint("Scan nicht möglich", state.reason)
-        is ScanState.Done -> DeviceList(state, onOpenUrl)
+        is ScanState.Done -> DeviceList(state, onOpenUrl, onOpen)
     }
 }
 
@@ -63,7 +64,7 @@ private fun Progress(done: Int, total: Int) {
 }
 
 @Composable
-private fun DeviceList(state: ScanState.Done, onOpenUrl: (String) -> Unit) {
+private fun DeviceList(state: ScanState.Done, onOpenUrl: (String) -> Unit, onOpen: (String) -> Unit) {
     if (state.devices.isEmpty()) {
         Hint("Keine Geräte gefunden", "Im Netz ${state.subnet} hat nichts geantwortet.")
         return
@@ -79,16 +80,16 @@ private fun DeviceList(state: ScanState.Done, onOpenUrl: (String) -> Unit) {
                 "${state.devices.size} Geräte · ${state.seconds} s",
             )
         }
-        items(state.devices) { device -> DeviceCard(device, onOpenUrl) }
+        items(state.devices) { device -> DeviceCard(device, onOpenUrl, onOpen) }
     }
 }
 
 @Composable
-private fun DeviceCard(device: Device, onOpenUrl: (String) -> Unit) {
+private fun DeviceCard(device: Device, onOpenUrl: (String) -> Unit, onOpen: (String) -> Unit) {
     val look = lookOf(device.kind)
     val web = device.ports.filter { it.webUrl(device.ip) != null }
     val other = device.ports.filter { it.webUrl(device.ip) == null }
-    Card {
+    Card(modifier = Modifier.clickable { onOpen(device.ip) }) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             IconBox(look.fg, look.bg) {
                 Icon(look.icon, null, tint = look.fg, modifier = Modifier.size(20.dp))
@@ -145,5 +146,8 @@ private fun DeviceCard(device: Device, onOpenUrl: (String) -> Unit) {
             Spacer(Modifier.height(8.dp))
             Text("Antwortet, aber kein geprüfter Port offen.", color = W.Muted, fontSize = 13.sp)
         }
+        Spacer(Modifier.height(8.dp))
+        Text("Antippen für Details, MAC und Zugang ›", color = W.Blue, fontSize = 12.sp,
+            fontWeight = FontWeight.Bold)
     }
 }

@@ -16,6 +16,18 @@ object Snmp {
     /** Die Communities, die in der Praxis voreingestellt sind. */
     val DEFAULT_COMMUNITIES = listOf("public", "private")
 
+    /**
+     * Gängige Werks- und Standard-Communities, die der Scan auf Wunsch zusätzlich durchprobiert.
+     *
+     * Antwortet ein Gerät auf eine davon, ist das selbst schon ein Befund: Jeder im Netz kann
+     * es dann auslesen. Die Liste bleibt bewusst kurz – sie soll Werkseinstellungen finden,
+     * kein Passwort raten.
+     */
+    val COMMON_COMMUNITIES = listOf(
+        "public", "private", "cisco", "admin", "manager", "read", "write",
+        "community", "snmp", "default", "readonly", "ro",
+    )
+
     private const val PORT = 161
     private const val TIMEOUT_MS = 700
 

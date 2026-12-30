@@ -22,13 +22,14 @@ Die App hat unten vier Tabs. Was zusammengehört, liegt im selben Tab als Unterb
 | **Netz** | Geräte | IP-Liste mit offenen Ports; Tippen auf 80/443/8080 … öffnet den Browser |
 | | Topologie | Ports mit VLAN, Geschwindigkeit und angeschlossenem Gerät, über SNMP gelesen |
 | **WLAN** | Verbindung | Eigene Verbindung: Signal, Kanal, Rate, dBm-Legende |
-| | Funknetze | Alle SSIDs mit ihren Access Points, Kanal, Breite, Verschlüsselung |
-| | Optimierung | Empfehlungen aus den Messwerten, je mit UniFi- und Huawei-Einstellung |
+| | Funknetze | SSIDs, je **physischem** Access Point gruppiert (beide Bänder = ein Gerät) |
+| | Kanäle | Spektrum je Band (2,4 / 5 / 6 GHz), jeder AP als Glocke über seinem Kanal |
+| | Optimierung | Empfehlungen aus den Messwerten, **je Band** gezählt, mit UniFi- und Huawei-Einstellung |
 | | Tempo | Antwortzeit, Schwankung, Verlust, Durchsatz und geschätzte Sprachqualität |
 | | Orten | Einen Access Point suchen: Nullmessung, Richtungspfeil, wärmer/kälter (siehe unten) |
 | **Plan** | – | Grundriss aufnehmen und Messpunkte darauf setzen (siehe unten) |
 | **Befunde** | Liste | Auffällige Dienste aus dem Scan, nach Dringlichkeit |
-| | Zugänge | SNMP-Communities pflegen und prüfen, wer darauf antwortet |
+| | Zugänge | SNMP-Communities pflegen, Standard-Communities durchprobieren, prüfen wer antwortet |
 | | Bericht | Alles Gemessene als PDF, auf dem Gerät erzeugt |
 
 ---
@@ -231,6 +232,81 @@ Gesetzt wird mit `PdfDocument` und `StaticLayout` aus Android selbst; der Satzsp
 
 ---
 
+## Access Points zählen: je Band, je Gerät
+
+Ein Access Point sendet je Band eine eigene BSSID; die 2,4- und die 5-GHz-BSSID eines Geräts
+sind **ein** AP, nicht zwei. Die App erkennt das an der Struktur der Adresse: Hersteller leiten
+die BSSIDs eines Geräts aus einer Grundadresse ab und ändern nur das erste und das letzte Byte.
+Die vier mittleren Byte teilen sich die Funkmodule eines Geräts – genau danach gruppiert auch
+UniFi. Das ist eine Schätzung aus dem, was in der Luft liegt, nicht die Wahrheit aus dem
+Controller; in seltenen Fällen kann sie zwei Geräte zusammenfassen oder eines trennen.
+
+Überlappung und Umbuchen sind **je Band** zu beurteilen: 2,4 und 5 GHz stören sich nicht
+gegenseitig. Darum zählt die App erst auf ein Band eingeschränkt die physischen APs, nicht die
+BSSIDs quer über die Bänder. Zwei APs, die je auf 2,4 und 5 GHz senden, sind damit „2 Access
+Points", nicht „4".
+
+## Spektrum (Tab WLAN → Kanäle)
+
+Je Band ein Diagramm wie bei einem Spektrum-Analysator: x-Achse die Kanäle, y-Achse die
+Empfangsstärke. Jeder AP steht als Glocke über seinem Kanal, die Breite ist die Kanalbreite,
+die Höhe die Empfangsstärke; das verbundene Funkmodul ist hervorgehoben. So sieht man, wo sich
+Kanäle überlappen und wo Platz ist. Die x-Achse folgt der Frequenz, deshalb stimmen die
+Abstände auch auf 5 GHz, wo die Kanalnummern nicht gleichmäßig liegen.
+
+## WLAN-Scans und Androids Drosselung
+
+Android lässt eine App im Vordergrund nur etwa **vier Scans in zwei Minuten** zu. Die App rechnet
+diese Grenze selbst mit (`wifi/ScanBudget.kt`): Statt den fünften Scan von Android ablehnen zu
+lassen und als Fehler zu zeigen, steht ein Hinweis mit Countdown, wann der nächste geht – und die
+zuletzt gelesene Liste bleibt stehen. Dauerhaft schneller geht es nur mit abgeschalteter
+WLAN-Scan-Drosselung in den Entwickleroptionen des Prüf-Handys.
+
+## Gerätedetails (Tab Netz → Geräte → Gerät antippen)
+
+Jede Zeile der Geräteliste öffnet eine Detailansicht mit allem, was die App über die Adresse
+weiß: Steckbrief (Adresse, **MAC**, Name, Hersteller, Einstufung mit Herkunft), angeschlossen an
+welchen Switch-Port und in welchem VLAN, offene Dienste (Weboberflächen antippbar), die
+SNMP-Antwort, und – bei Switches – die gelesenen Ports mit VLAN und Nachbar.
+
+### Warum die MAC-Adresse nicht immer dasteht
+
+Android gibt die MAC-Adressen anderer Geräte seit Version 10 nicht mehr heraus. Die App liest sie
+stattdessen aus der **ARP-Tabelle des Gateways** per SNMP – also erst nach einem Topologie-Lauf
+und nur, wenn das Gateway auf SNMP antwortet. Fehlt die MAC, sagt die Detailansicht das und
+nennt den Weg: dem Gateway eine Lese-Community geben. Welches Gerät an welchem Switch-Port hängt,
+kommt aus der Adresstabelle der Switches (Bridge-MIB): Die am Port gelernte MAC wird über die
+ARP-Tabelle zur IP und damit zum Gerät.
+
+## Zugangsdaten für Switches
+
+Für die Ports eines Switches braucht die App Lesezugriff über SNMP. Drei Wege, vom groben zum
+gezielten:
+
+1. **Allgemeine Communities** (Befunde › Zugänge): Werden bei jedem Gerät versucht, das nach
+   Infrastruktur aussieht. Gut für ein Netz mit einer einheitlichen Lese-Community.
+2. **Standard-Communities durchprobieren** (Schalter in Zugänge): Probiert zusätzlich gängige
+   Werkseinstellungen (`cisco`, `admin`, `manager`, `read` …). Langsamer – und antwortet ein
+   Gerät darauf, ist das selbst ein Befund, weil jeder im Netz es auslesen kann.
+3. **Zugang je Gerät** (in der Detailansicht): Eine Lese-Community nur für dieses eine Gerät,
+   sofort geprüft. Für den TP-Link-Switch mit eigener Community oder einen HP-Switch, der auf die
+   allgemeine Liste nicht antwortet.
+
+Alle Angaben bleiben nur im Speicher der Sitzung und werden nicht auf dem Gerät abgelegt.
+
+### Was heute geht und was als nächstes kommt
+
+| Gerät | Ports/VLANs lesen über | Stand |
+| --- | --- | --- |
+| HP/Aruba, Huawei, Cisco, TP-Link (managed) | SNMPv2c-Community (Bridge-MIB, Q-BRIDGE, LLDP) | geht, sobald SNMP an ist und die Community stimmt |
+| Geräte mit nur SNMPv3 | Benutzer + Authentifizierung + Verschlüsselung | **nächster Schritt** |
+| UniFi (Gateway, Switches, APs) | UniFi-Controller-Anmeldung (Port-Tabelle, VLANs, Clients je Port) | **nächster Schritt** |
+
+UniFi gibt über Standard-SNMP kaum Port-Zuordnungen heraus; die echten Daten liegen im
+Netzwerk-Controller. Ein TP-Link- oder HP-Switch braucht eingeschaltetes SNMP – ist es aus, hilft
+auch die beste Community nicht, dann führt nur die Weboberfläche weiter. Beides, SNMPv3 und der
+UniFi-Controller, ist als nächster Ausbauschritt vorgesehen.
+
 ## Berechtigungen
 
 | Berechtigung | Wofür | Wann |
@@ -282,12 +358,19 @@ Zugangs-Bereich umgesetzt ist, und auch dann nur nach ausdrücklicher Freigabe.
 | Netz-Scan, Ports, Browser öffnen | fertig |
 | Befunde aus dem Scan (Telnet, FTP, SMB) | fertig |
 | WLAN-Verbindung, Funknetze, AP-Erkennung | fertig |
+| AP-Zählung je Band und je physischem AP | fertig |
+| Spektrum je Band (Kanäle) | fertig |
+| WLAN-Scan-Drosselung mit Countdown statt Fehler | fertig |
+| Gerätedetails mit MAC und Anschluss-Port | fertig |
 | WLAN-Empfehlungen mit UniFi/Huawei-Bezug | fertig |
 | Access Point orten: Nullmessung, Richtungspfeil, wärmer/kälter | fertig |
 | Grundriss aus Foto, Messpunkte, Überlappungskarte | fertig |
 | Grundriss selbst skizzieren, ARCore | offen |
 | Geräteerkennung über Routing-Tabelle, SNMP, Hostname, Ports | fertig |
 | SNMP-Zugänge pflegen und prüfen (SNMPv2c, lesend) | fertig |
+| Standard-Communities durchprobieren, Zugang je Gerät | fertig |
+| SNMPv3 (Benutzer/Auth/Verschlüsselung) | offen |
+| UniFi-Controller-Anmeldung für Ports und VLANs | offen |
 | Topologie-Baum aus echten Daten | fertig |
 | Port- und VLAN-Zuordnung über Bridge-MIB, Q-BRIDGE und LLDP | fertig |
 | SNMPv3 | offen |
@@ -379,6 +462,9 @@ Die CI baut die APK bei jeder Änderung unter `android/` und hängt sie als Arte
 | `scan/LanScanner.kt` | Geräte- und Portsuche im eigenen Netz |
 | `wifi/Ap.kt` | Access Point, Band, Kanal, dBm-Deutung |
 | `wifi/WifiScanner.kt` | WLAN-Scan und Berechtigungen |
+| `wifi/ScanBudget.kt` | Androids Scan-Drosselung nachrechnen |
+| `ui/SpectrumScreen.kt` | Spektrum je Band |
+| `ui/DeviceDetailScreen.kt` | Gerätedetails, MAC, Zugang je Gerät |
 | `wifi/WifiAdvisor.kt` | die Empfehlungsregeln |
 | `PlanViewModel.kt` | Schritte und Zustand der Grundriss-Erfassung |
 | `plan/` | Grundriss: Entzerren, Messpunkte, Speicher |

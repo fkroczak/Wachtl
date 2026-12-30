@@ -51,69 +51,78 @@ object WifiAdvisor {
 
     // ---------------------------------------------------------------- eigenes Netz
     private fun ownNetworkAdvice(own: Network, ownRssi: Int?, all: List<Ap>): List<Advice> = buildList {
-        val loud = own.apsAbove(OVERLAP_DBM).sortedByDescending { it.rssi }
+        // Überlappung und Umbuchen sind eine Frage je Band: 2,4 und 5 GHz stören sich nicht
+        // gegenseitig, und die zwei Funkmodule eines APs sind ein Gerät, nicht zwei. Darum je
+        // Band die physischen Access Points zählen, nicht die BSSIDs.
+        for (band in own.bands) {
+            val loud = own.devicesAbove(band, OVERLAP_DBM)
+            val b = band.label
+            fun at(ap: AccessPoint): String {
+                val radio = ap.on(band) ?: ap.strongest
+                return "${short(ap.strongest.bssid)} Kanal ${radio.channel} ${radio.rssi} dBm"
+            }
 
-        if (loud.size >= 3) {
-            add(Advice(
-                id = "overlap",
-                title = "Zellen überlappen zu stark",
-                evidence = "${loud.size} eigene Access Points sind hier über $OVERLAP_DBM dBm zu hören: " +
-                    loud.take(4).joinToString(", ") { "${short(it.bssid)} ${it.rssi} dBm" } + ".",
-                action = "Sendeleistung senken, bis am Zellrand etwa $CELL_EDGE_DBM dBm ankommen. " +
-                    "Auf 2,4 GHz stärker senken als auf 5 GHz, weil 2,4 GHz weiter trägt – sonst " +
-                    "hängen Clients auf dem langsameren Band fest.",
-                severity = Severity.High,
-                unifi = "Devices → AP → Settings → Radios → Transmit Power von Auto auf Medium oder " +
-                    "Low, bei Bedarf Custom in dBm. 2,4 GHz meist zwei Stufen unter 5 GHz.",
-                huawei = "Radio-Profil des APs (2G/5G): Sendeleistung fest setzen statt Automatik. " +
-                    "Wenn Radio Calibration läuft, Leistungsober- und -untergrenze eingrenzen.",
-            ))
-        } else if (loud.size == 2 && loud.all { it.rssi >= -65 }) {
-            add(Advice(
-                id = "overlap-mild",
-                title = "Zwei Access Points gleich laut",
-                evidence = "${short(loud[0].bssid)} mit ${loud[0].rssi} dBm und " +
-                    "${short(loud[1].bssid)} mit ${loud[1].rssi} dBm.",
-                action = "An einer Zellgrenze ist das normal. Liegt dieser Punkt mitten in einem Raum, " +
-                    "die Leistung des hier nicht benötigten APs senken.",
-                severity = Severity.Low,
-                unifi = "Devices → AP → Settings → Radios → Transmit Power.",
-                huawei = "Radio-Profil: Sendeleistung des betroffenen APs reduzieren.",
-            ))
-        }
-
-        if (loud.size >= 2) {
-            val gap = loud[0].rssi - loud[1].rssi
-            if (gap < PINGPONG_MARGIN_DB) {
+            if (loud.size >= 3) {
                 add(Advice(
-                    id = "pingpong",
-                    title = "Ständiges Umbuchen wahrscheinlich",
-                    evidence = "Die zwei stärksten eigenen APs trennen nur $gap dB " +
-                        "(${loud[0].rssi} dBm gegenüber ${loud[1].rssi} dBm).",
-                    action = "Mindest-Empfangsstärke von etwa $MIN_RSSI_DBM dBm setzen, damit Clients " +
-                        "nicht an einer zu schwachen Zelle kleben, und die Sendeleistung senken, bis " +
-                        "zwischen benachbarten Zellen wieder mehr als $PINGPONG_MARGIN_DB dB liegen.",
+                    id = "overlap-$band",
+                    title = "Zu viele Zellen auf $b",
+                    evidence = "${loud.size} eigene Access Points sind hier auf $b über $OVERLAP_DBM dBm " +
+                        "zu hören: " + loud.take(4).joinToString(", ") { at(it) } + ".",
+                    action = "Sendeleistung senken, bis am Zellrand etwa $CELL_EDGE_DBM dBm ankommen. " +
+                        "Auf 2,4 GHz stärker senken als auf 5 GHz, weil 2,4 GHz weiter trägt – sonst " +
+                        "hängen Clients auf dem langsameren Band fest. Oder einen AP weiter weg rücken.",
                     severity = Severity.High,
-                    unifi = "Settings → WiFi → Netz → Advanced → Minimum RSSI aktivieren und auf " +
-                        "etwa $MIN_RSSI_DBM dBm setzen; zusätzlich Transmit Power senken.",
-                    huawei = "Smart Roam einschalten und die Roaming-Schwelle auf etwa $MIN_RSSI_DBM dBm " +
-                        "setzen (Sticky-Client-Vermeidung), dazu die Sendeleistung reduzieren.",
+                    unifi = "Devices → AP → Settings → Radios → $b → Transmit Power von Auto auf Medium " +
+                        "oder Low, bei Bedarf Custom in dBm.",
+                    huawei = "Radio-Profil (${if (band == Band.G24) "2G" else "5G"}): Sendeleistung fest " +
+                        "setzen statt Automatik; läuft Radio Calibration, die Ober- und Untergrenze eingrenzen.",
                 ))
+            } else if (loud.size == 2 && loud.all { (it.on(band)?.rssi ?: -100) >= -65 }) {
+                add(Advice(
+                    id = "overlap-mild-$band",
+                    title = "Zwei Access Points gleich laut auf $b",
+                    evidence = loud.joinToString(" und ") { at(it) } + ".",
+                    action = "An einer Zellgrenze ist das normal. Liegt dieser Punkt mitten in einem Raum, " +
+                        "die Leistung des hier nicht benötigten APs auf $b senken.",
+                    severity = Severity.Low,
+                    unifi = "Devices → AP → Settings → Radios → $b → Transmit Power.",
+                    huawei = "Radio-Profil: Sendeleistung des betroffenen APs reduzieren.",
+                ))
+            }
 
-                if (loud.any { it.hasFastRoaming }) {
+            if (loud.size >= 2) {
+                val gap = (loud[0].on(band)?.rssi ?: 0) - (loud[1].on(band)?.rssi ?: 0)
+                if (gap < PINGPONG_MARGIN_DB) {
                     add(Advice(
-                        id = "ft",
-                        title = "Fast Roaming bei überlappenden Zellen",
-                        evidence = "Das Netz kündigt 802.11r an (FT in den Fähigkeiten) und die Zellen " +
-                            "überlappen hier stark.",
-                        action = "802.11r beschleunigt den Wechsel, verhindert ihn aber nicht. Zuerst die " +
-                            "Zellgrößen korrigieren. Verlieren ältere Geräte beim Wechsel die Verbindung, " +
-                            "802.11r testweise abschalten und 802.11k/v aktiv lassen.",
+                        id = "pingpong-$band",
+                        title = "Umbuchen auf $b wahrscheinlich",
+                        evidence = "Die zwei stärksten eigenen APs auf $b trennen nur $gap dB " +
+                            "(${at(loud[0])} gegenüber ${at(loud[1])}).",
+                        action = "Mindest-Empfangsstärke von etwa $MIN_RSSI_DBM dBm setzen, damit Clients " +
+                            "nicht an einer zu schwachen Zelle kleben, und die Sendeleistung senken, bis " +
+                            "zwischen benachbarten Zellen wieder mehr als $PINGPONG_MARGIN_DB dB liegen.",
                         severity = Severity.Medium,
-                        unifi = "Settings → WiFi → Netz → Advanced: Fast Roaming (802.11r) aus, " +
-                            "BSS Transition (802.11v) an.",
-                        huawei = "802.11r im WLAN-Profil abschalten, 802.11k und 802.11v aktiv lassen.",
+                        unifi = "Settings → WiFi → Netz → Advanced → Minimum RSSI aktivieren und auf " +
+                            "etwa $MIN_RSSI_DBM dBm setzen; zusätzlich Transmit Power senken.",
+                        huawei = "Smart Roam einschalten und die Roaming-Schwelle auf etwa $MIN_RSSI_DBM dBm " +
+                            "setzen (Sticky-Client-Vermeidung), dazu die Sendeleistung reduzieren.",
                     ))
+
+                    if (loud.any { it.on(band)?.hasFastRoaming == true }) {
+                        add(Advice(
+                            id = "ft-$band",
+                            title = "Fast Roaming bei überlappenden Zellen auf $b",
+                            evidence = "Das Netz kündigt 802.11r an (FT in den Fähigkeiten) und die Zellen " +
+                                "überlappen hier auf $b stark.",
+                            action = "802.11r beschleunigt den Wechsel, verhindert ihn aber nicht. Zuerst die " +
+                                "Zellgrößen korrigieren. Verlieren ältere Geräte beim Wechsel die Verbindung, " +
+                                "802.11r testweise abschalten und 802.11k/v aktiv lassen.",
+                            severity = Severity.Medium,
+                            unifi = "Settings → WiFi → Netz → Advanced: Fast Roaming (802.11r) aus, " +
+                                "BSS Transition (802.11v) an.",
+                            huawei = "802.11r im WLAN-Profil abschalten, 802.11k und 802.11v aktiv lassen.",
+                        ))
+                    }
                 }
             }
         }

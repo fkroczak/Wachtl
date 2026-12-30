@@ -100,6 +100,8 @@ fun FunknetzeScreen(
     blocker: WifiScanner.Blocker?,
     scanning: Boolean,
     diagnosis: WifiScanner.Diagnosis?,
+    cooldownMs: Long,
+    ageMs: Long?,
     onRequestPermission: () -> Unit,
     onOpenSettings: (WifiScanner.Blocker) -> Unit,
     onHunt: (Ap) -> Unit,
@@ -113,21 +115,29 @@ fun FunknetzeScreen(
         return
     }
     val nets = WifiAdvisor.networks(aps)
+    val deviceCount = aps.map { it.deviceId }.distinct().size
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(W.Pad),
         verticalArrangement = Arrangement.spacedBy(W.Gap),
     ) {
+        if (cooldownMs > 0 && !scanning) {
+            item { ThrottleBanner(cooldownMs, ageMs) }
+        }
         item {
-            SectionTitle("In Reichweite", "${nets.size} Netze · ${aps.size} APs")
+            SectionTitle("In Reichweite", "${nets.size} Netze · $deviceCount Access Points")
             Spacer(Modifier.height(4.dp))
-            Text("Access Point antippen, um ihn zu orten", color = W.Muted, fontSize = 12.sp)
+            Text(
+                "Je Band ein Funkmodul; die zwei Bänder eines APs sind ein Gerät. " +
+                    "Funkmodul antippen, um es zu orten.",
+                color = W.Muted, fontSize = 12.sp, lineHeight = 17.sp,
+            )
             Spacer(Modifier.height(4.dp))
         }
         items(nets) { n ->
+            val single = n.accessPoints.size == 1 && n.accessPoints.first().radios.size == 1
             Card(
-                modifier = if (n.aps.size == 1) Modifier.clickable { onHunt(n.strongest) }
-                else Modifier
+                modifier = if (single) Modifier.clickable { onHunt(n.strongest) } else Modifier
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(n.ssid, color = W.Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold,
@@ -137,37 +147,66 @@ fun FunknetzeScreen(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "${n.aps.size} AP${if (n.aps.size == 1) "" else "s"} · " +
+                    "${n.accessPoints.size} Access Point${if (n.accessPoints.size == 1) "" else "s"} · " +
                         n.bands.joinToString(", ") { it.label } + " · " + n.strongest.security.label +
                         if (n.strongest.hasFastRoaming) " · 802.11r" else "",
                     color = W.Muted, fontSize = 12.sp,
                 )
-                if (n.aps.size > 1) {
-                    Spacer(Modifier.height(8.dp))
-                    n.aps.take(4).forEach { ap ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable { onHunt(ap) }
-                                .heightIn(min = W.Touch)
-                                .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text("…" + ap.bssid.takeLast(8), color = W.Muted, fontSize = 12.sp,
-                                modifier = Modifier.width(86.dp))
-                            Text("K${ap.channel} · ${ap.widthMhz} MHz", color = W.Muted, fontSize = 12.sp,
-                                modifier = Modifier.weight(1f))
-                            Text("${ap.rssi} dBm", color = colorFor(ap.rssi), fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold)
-                            Text("orten ›", color = W.Blue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                    if (n.aps.size > 4) {
-                        Text("… ${n.aps.size - 4} weitere", color = W.Muted, fontSize = 12.sp)
+                // Je physischem AP ein Block, darunter seine Funkmodule (Bänder).
+                if (!single) {
+                    n.accessPoints.forEach { ap ->
+                        Spacer(Modifier.height(10.dp))
+                        Text("AP …${ap.label.takeLast(5)}", color = W.Ink, fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold)
+                        ap.radios.forEach { radio -> RadioRow(radio) { onHunt(radio) } }
                     }
                 }
             }
+        }
+    }
+}
+
+/** Eine Zeile für ein Funkmodul (ein Band) eines Access Points, antippbar zum Orten. */
+@Composable
+private fun RadioRow(radio: Ap, onHunt: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable { onHunt() }.heightIn(min = W.Touch)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(radio.band.label, color = W.Muted, fontSize = 12.sp, modifier = Modifier.width(60.dp))
+        Text("Kanal ${radio.channel} · ${radio.widthMhz} MHz", color = W.Muted, fontSize = 12.sp,
+            modifier = Modifier.weight(1f))
+        Text("${radio.rssi} dBm", color = colorFor(radio.rssi), fontSize = 12.sp,
+            fontWeight = FontWeight.Bold)
+        Text("orten ›", color = W.Blue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+/**
+ * Hinweis auf Androids Scan-Drosselung statt einer Fehlermeldung.
+ *
+ * Android erlaubt im Vordergrund nur etwa vier Scans in zwei Minuten. Statt "abgelehnt" zu
+ * zeigen, steht hier, wann der nächste geht und wie alt die angezeigte Liste ist.
+ */
+@Composable
+private fun ThrottleBanner(cooldownMs: Long, ageMs: Long?) {
+    Box(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(W.WarnBg).padding(12.dp)
+    ) {
+        Column {
+            Text("Android drosselt WLAN-Scans", color = Color(0xFFA8690A), fontSize = 13.sp,
+                fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(3.dp))
+            Text(
+                "Nächster Scan in ${(cooldownMs + 999) / 1000} s. " +
+                    (ageMs?.let { "Angezeigt: Stand von vor ${it / 1000} s. " } ?: "") +
+                    "Das System lässt im Vordergrund nur etwa vier Scans in zwei Minuten zu; " +
+                    "dauerhaft schneller geht es nur mit abgeschalteter WLAN-Scan-Drosselung in " +
+                    "den Entwickleroptionen.",
+                color = W.Muted, fontSize = 12.sp, lineHeight = 17.sp,
+            )
         }
     }
 }
@@ -332,7 +371,7 @@ private fun DiagnosisRow(label: String, ok: Boolean, note: String?) {
  * im Netz, obwohl ein Schalter im Handy zu ist.
  */
 @Composable
-private fun BlockerCard(
+internal fun BlockerCard(
     blocker: WifiScanner.Blocker,
     onRequest: () -> Unit,
     onOpenSettings: (WifiScanner.Blocker) -> Unit,

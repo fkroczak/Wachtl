@@ -59,7 +59,7 @@ private val TABS = Tab.entries.map { it.label to it.icon }
 
 private fun segmentsOf(tab: Tab): List<String> = when (tab) {
     Tab.Netz -> listOf("Geräte", "Topologie")
-    Tab.Wlan -> listOf("Verbindung", "Funknetze", "Optimierung", "Tempo")
+    Tab.Wlan -> listOf("Verbindung", "Funknetze", "Kanäle", "Optimierung", "Tempo")
     Tab.Befunde -> listOf("Liste", "Zugänge", "Bericht")
     else -> emptyList()
 }
@@ -72,6 +72,9 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
     val hunt by vm.hunt.collectAsStateWithLifecycle()
     val communities by vm.communities.collectAsStateWithLifecycle()
     val topology by vm.topology.collectAsStateWithLifecycle()
+    val selectedIp by vm.selectedIp.collectAsStateWithLifecycle()
+    val deviceCommunities by vm.deviceCommunities.collectAsStateWithLifecycle()
+    val probeDefaults by vm.probeDefaults.collectAsStateWithLifecycle()
     val speed by vm.speed.collectAsStateWithLifecycle()
     val customUrl by vm.customUrl.collectAsStateWithLifecycle()
     val site by vm.site.collectAsStateWithLifecycle()
@@ -219,13 +222,14 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
         tab == Tab.Plan -> plan.plan?.let { "${it.points.size} Messpunkte" } ?: "noch kein Grundriss"
         else -> devices?.let { "aus dem Scan von ${it.size} Geräten" } ?: "noch nicht gescannt"
     }
+    val selectedDevice = (scan as? ScanState.Done)?.devices?.firstOrNull { it.ip == selectedIp }
     val scanning = scan is ScanState.Running
     val action: Pair<String, () -> Unit>? = when {
         hunting -> "Zurück" to { vm.stopHunt() }
         tab == Tab.Netz && segment == 1 -> "Lesen" to { vm.readTopology() }
         tab == Tab.Netz -> "Scannen" to { vm.scan() }
-        tab == Tab.Wlan && segment == 3 -> null
-        tab == Tab.Wlan && segment > 0 -> "Scannen" to { vm.scanWifi() }
+        tab == Tab.Wlan && segment == 4 -> null
+        tab == Tab.Wlan && segment in 1..3 -> "Scannen" to { vm.scanWifi() }
         tab == Tab.Befunde && segment == 2 -> null
         tab == Tab.Befunde -> "Scannen" to { vm.scan() }
         else -> null
@@ -250,6 +254,17 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
         )
         Box(Modifier.weight(1f)) {
             when {
+                selectedDevice != null -> DeviceDetailScreen(
+                    device = selectedDevice,
+                    topology = topology,
+                    deviceCommunity = deviceCommunities[selectedDevice.ip],
+                    busy = topology.reading,
+                    onOpenUrl = openUrl,
+                    onSetCommunity = { vm.setDeviceCommunity(selectedDevice.ip, it) },
+                    onClearCommunity = { vm.clearDeviceCommunity(selectedDevice.ip) },
+                    onReadTopology = { vm.readTopology() },
+                    onClose = { vm.closeDevice() },
+                )
                 hunting -> HuntScreen(
                     state = hunt,
                     onReset = { vm.resetHunt() },
@@ -266,7 +281,7 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
                     onBefunde = { goTo(Tab.Befunde, 0) },
                     onWlan = { goTo(Tab.Wlan, 2) },
                 )
-                tab == Tab.Netz -> if (segment == 0) GeraeteScreen(scan, openUrl)
+                tab == Tab.Netz -> if (segment == 0) GeraeteScreen(scan, openUrl, { vm.openDevice(it) })
                 else TopologieScreen(
                 scan = scan,
                 topology = topology,
@@ -280,11 +295,20 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
                         blocker = wifi.blocker,
                         scanning = wifi.scanning,
                         diagnosis = wifi.diagnosis,
+                        cooldownMs = wifi.scanCooldownMs,
+                        ageMs = wifi.ageMs,
                         onRequestPermission = askPermission,
                         onOpenSettings = openSettings,
                         onHunt = huntAp,
                     )
-                    2 -> OptimierungScreen(
+                    2 -> SpectrumScreen(
+                        aps = wifi.aps,
+                        info = wifi.info,
+                        blocker = wifi.blocker,
+                        onRequestPermission = askPermission,
+                        onOpenSettings = openSettings,
+                    )
+                    3 -> OptimierungScreen(
                         aps = wifi.aps,
                         info = wifi.info,
                         blocker = wifi.blocker,
@@ -330,9 +354,12 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
                 else -> ZugaengeScreen(
                     state = scan,
                     communities = communities,
+                    probeDefaults = probeDefaults,
                     busy = scanning,
                     onAdd = { vm.addCommunity(it) },
                     onRemove = { vm.removeCommunity(it) },
+                    onToggleDefaults = { vm.setProbeDefaults(it) },
+                    onOpenDevice = { vm.openDevice(it) },
                     onRetry = { vm.scan() },
                 )
             }
