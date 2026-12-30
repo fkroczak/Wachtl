@@ -1,0 +1,290 @@
+# Wachtl Scan (Android)
+
+Ein Handwerkszeug für IT-Consultants: Netz scannen, Geräte und offene Dienste sehen, WLAN messen
+und daraus begründete Empfehlungen für UniFi- und Huawei-Umgebungen ableiten.
+
+Die App ist eigenständig – sie braucht **keinen** Wachtl-Server. Sie nutzt dieselben Ideen wie der
+[Netzwerkscan](NETZWERKSCAN.md) und die [Switch-Topologie](TOPOLOGIE.md) des Servers, aber vom
+Handy aus und für den Einsatz vor Ort.
+
+Quelle: [`android/`](../android) · Empfehlungs-Handbuch: [ANDROID-WLAN-EMPFEHLUNGEN.md](ANDROID-WLAN-EMPFEHLUNGEN.md)
+
+---
+
+## Aufbau: fünf Bereiche
+
+Die App hat unten vier Tabs. Was zusammengehört, liegt im selben Tab als Unterbereich
+(Segment-Leiste oben).
+
+| Tab | Unterbereich | Was es tut |
+| --- | --- | --- |
+| **Start** | – | Kennzahlen, Scan starten, offene Punkte, Hinweis auf den autorisierten Test |
+| **Netz** | Geräte | IP-Liste mit offenen Ports; Tippen auf 80/443/8080 … öffnet den Browser |
+| | Topologie | Baum aus dem Scan: Gateway aus der Routing-Tabelle, Infrastruktur über SNMP |
+| **WLAN** | Verbindung | Eigene Verbindung: Signal, Kanal, Rate, dBm-Legende |
+| | Funknetze | Alle SSIDs mit ihren Access Points, Kanal, Breite, Verschlüsselung |
+| | Optimierung | Empfehlungen aus den Messwerten, je mit UniFi- und Huawei-Einstellung |
+| | Orten | Einen Access Point suchen: Nullmessung, Richtungspfeil, wärmer/kälter (siehe unten) |
+| **Plan** | – | Grundriss aufnehmen und Messpunkte darauf setzen (siehe unten) |
+| **Befunde** | Liste | Auffällige Dienste aus dem Scan, nach Dringlichkeit |
+| | Zugänge | SNMP-Communities pflegen und prüfen, wer darauf antwortet |
+
+---
+
+## Was die App wirklich misst
+
+### Netz-Scan (Tab Netz → Geräte)
+
+1. Eigenes IPv4-Netz bestimmen (`/24` rund um die eigene Adresse).
+2. Für jede der 254 Adressen: TCP-Verbindungsversuch auf 80, 443, 445 und 22, zusätzlich ein Ping.
+   Antwortet eines davon, gilt das Gerät als vorhanden.
+3. Für gefundene Geräte: TCP-Connect auf die Portliste (21, 22, 23, 25, 53, 80, 139, 143, 443, 445,
+   515, 554, 631, 993, 1883, 3306, 3389, 5000, 5001, 5432, 5900, 8006, 8080, 8443, 9100).
+4. Name über Reverse-DNS, soweit vorhanden.
+5. SNMP-Abfrage (nur bei Geräten, die nach Infrastruktur aussehen): `sysDescr`, `sysObjectID`
+   und `sysName` über SNMPv2c, mit den Communities aus Befunde › Zugänge.
+6. Einstufung in Geräteart, in dieser Reihenfolge:
+
+| Reihenfolge | Grundlage | Beispiel |
+| --- | --- | --- |
+| 1 | Standardroute des Handys | das Gateway steht in der Routing-Tabelle, es wird nicht geraten |
+| 2 | Druckerports 515, 631, 9100 | ein Brother mit Telnet und Weboberfläche ist ein Drucker, kein Switch |
+| 3 | SNMP-`sysDescr` und Hersteller aus `sysObjectID` | „UniFi Switch", „Huawei S5720" |
+| 4 | Hostname-Muster | `TL-SG105PE`, `DGS-…`, `USW-…`, `unifi…`, `DiskStation` |
+| 5 | Offene Ports | 5000/5001 plus 445 deutet auf ein NAS |
+
+Die App zeigt an jedem Gerät, **woher** die Einstufung stammt. Das ist wichtig: Eine Einstufung
+aus einem Hostnamen ist eine Vermutung, eine aus SNMP ist eine Auskunft des Geräts.
+
+Es werden **nur normale TCP-Verbindungen** aufgebaut – kein SYN-Scan, keine Exploits, keine
+Anmeldeversuche. Gescannt wird ausschließlich das Netz, in dem das Handy selbst hängt.
+
+**Port antippen** öffnet den Browser mit dem passenden Protokoll und Port, z. B. `https://192.168.1.2:8443`.
+
+### WLAN (Tab WLAN)
+
+Die App liest die WLAN-Scan-Liste von Android und gruppiert die BSSIDs je SSID – so wird aus
+„zwölf Funkzellen" die Aussage „drei WLANs, eines davon mit vier Access Points".
+
+Je Access Point: Empfangsstärke (dBm), Kanal, Frequenz, Kanalbreite, Verschlüsselung und ob
+802.11r (Fast Transition) angekündigt wird.
+
+Daraus leitet der Advisor Empfehlungen ab. Jede nennt **die gemessenen Werte**, **was zu tun ist**
+und **wo es in UniFi bzw. Huawei eingestellt wird**. Die Regeln und die Begründung dahinter stehen
+vollständig im [Handbuch](ANDROID-WLAN-EMPFEHLUNGEN.md).
+
+### Einen Access Point orten
+
+In der Liste der Funknetze einen Access Point antippen, oder unter Verbindung den verbundenen AP.
+Die App misst dann fortlaufend und zeigt den Wert groß an, dazu **wärmer oder kälter** als
+Veränderung der letzten Messwerte, eine Verlaufskurve und den stärksten Punkt seit dem
+Zurücksetzen.
+
+**Vor dem Suchen die Nullmessung.** Allein die Handhaltung verschiebt die Empfangsstärke um
+mehrere dB – oft mehr als ein paar Schritte. Die App misst deshalb zuerst zehn Werte im Stehen
+und nimmt die Streuung daraus als Schwelle: Erst eine Änderung darüber gilt als „wärmer" oder
+„kälter". Ohne Nullmessung rechnet sie vorsichtig mit ±6 dB.
+
+**Der Richtungspfeil.** „Richtung suchen" antippen und sich langsam einmal im Kreis drehen. Die
+App schreibt je 15-Grad-Sektor den besten Wert mit, der Lagesensor liefert die Blickrichtung.
+Weil der eigene Körper den Access Point abschirmt, zeigt die stärkste Richtung zu ihm. Danach
+steht ein Pfeil auf der Kompassscheibe, der beim Drehen des Handys im Raum stehen bleibt.
+
+Der Pfeil wird nur dann als **deutlich** ausgewiesen, wenn der Unterschied zwischen bester und
+schlechtester Richtung die eigene Streuung um mindestens 2 dB übersteigt. Sonst meldet die App
+offen, dass keine Richtung erkennbar ist – das passiert bei sehr nahem AP, bei einem AP über der
+Decke und bei starken Reflexionen.
+
+Das Tempo hängt davon ab, welcher AP gesucht wird:
+
+| Ziel | Takt | Warum |
+| --- | --- | --- |
+| verbundener AP | etwa 1 Messwert je Sekunde | die eigene Verbindung wird nicht gedrosselt |
+| jeder andere AP | je Scan, oft deutlich langsamer | Android erlaubt 4 Scans in 2 Minuten |
+
+Steht die Anzeige still, meldet die App das und weist darauf hin, dass sich die Drosselung nur in
+den **Entwickleroptionen des Handys** abschalten lässt („WLAN-Scan-Drosselung"). Aus der App
+heraus geht das nicht.
+
+**Zur Methode:** Aus dBm lässt sich keine Entfernung rechnen – Wände, Metall und Decken
+verfälschen den Wert um 20 dB und mehr. Es zählt nur die Veränderung beim Gehen und die Richtung
+aus der Körperabschirmung. Der Lagesensor nutzt Kreisel, Beschleunigung und Magnetfeld; neben
+Stahlträgern und Serverschränken ist die Nordrichtung unzuverlässig, für eine Drehung auf der
+Stelle zählen aber nur die Winkel zueinander. Diese Hinweise stehen auch im Suchmodus selbst.
+
+---
+
+## Netzbaum (Tab Netz → Topologie)
+
+Der Baum zeigt nur, was die App wirklich weiß:
+
+* **Gateway** aus der Standardroute des Handys, nicht geraten.
+* **Infrastruktur** – alles, was sich über SNMP oder über eindeutige Hostnamen als Switch,
+  Access Point oder Controller zu erkennen gibt.
+* **Übrige Geräte** darunter, mit ihrer Geräteart.
+
+**Welcher Port welches Gerät trägt, steht noch nicht im Baum.** Dafür braucht es einen Walk über
+die Bridge-MIB (`dot1dTpFdbPort`) und über LLDP (`lldpRemTable`), und die VLANs über
+`dot1qVlanStaticName`. Das liest die App noch nicht, und deshalb behauptet sie es auch nicht –
+die Geräte stehen nebeneinander statt an ihren Ports.
+
+Antwortet kein Gerät auf SNMP, sagt der Baum das und verweist auf Befunde › Zugänge. Dort lässt
+sich eine eigene Community eintragen; sie bleibt nur im Arbeitsspeicher und wird nicht abgelegt.
+Bei UniFi wird SNMP im Netzwerk-Controller unter Einstellungen › System gesetzt, bei Huawei mit
+`snmp-agent community read <name>`.
+
+---
+
+## Berechtigungen
+
+| Berechtigung | Wofür | Wann |
+| --- | --- | --- |
+| `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE` | Scan, eigene Netzdaten | immer, ohne Nachfrage |
+| `NEARBY_WIFI_DEVICES` | Liste der Funknetze | ab Android 13, wird erfragt |
+| `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` | Liste der Funknetze | bis Android 12, werden erfragt |
+
+Android gibt die Liste der Funknetze nur mit einer dieser Berechtigungen heraus. Die App leitet
+daraus **keinen Aufenthaltsort** ab; sie liest nur, welche Access Points zu hören sind. Ab
+Android 13 ist die Berechtigung mit `neverForLocation` gekennzeichnet.
+
+Bis Android 12 werden beide Standortstufen angefragt, weil das System sonst keine Wahl zwischen
+genau und ungefähr anbieten kann. Ab Android 10 genügt die ungefähre Stufe allein allerdings
+nicht: Das System liefert dann eine leere Liste. Die App prüft das und meldet die fehlende
+Berechtigung, statt einfach nichts anzuzeigen.
+
+Der Grundriss wird über die **Systemauswahl für Bilder** geholt. Dafür braucht die App keine
+Speicherberechtigung.
+
+---
+
+## Grenzen auf Android
+
+- **WLAN-Scans sind begrenzt** – im Vordergrund etwa vier in zwei Minuten. Die App liest deshalb
+  zuerst die zuletzt bekannte Liste und stößt nur auf Tippen einen neuen Scan an.
+- **Keine MAC-Adressen fremder Geräte.** Ab Android 10 ist die ARP-Tabelle ohne Root gesperrt.
+  Damit entfällt die Herstellererkennung über die MAC. Die App erkennt Geräte deshalb über ihre
+  offenen Dienste, nicht über den Hersteller.
+- **Keine Sicht des APs auf den Client.** Clientzahl, Kanalauslastung in Prozent und die
+  tatsächliche Sendeleistung stehen nur im Controller (UniFi Network, iMaster NCE-Campus).
+- **Ein Messpunkt ist keine Ausleuchtung.** Für eine Aussage über die Abdeckung an mehreren
+  Stellen messen.
+
+---
+
+## Einsatz nur mit Auftrag
+
+Die App prüft fremde Netze. Setze sie nur dort ein, wo der Kunde dich damit beauftragt hat.
+Der Start-Bildschirm weist darauf hin. Standardzugänge für Switches werden erst geprüft, wenn der
+Zugangs-Bereich umgesetzt ist, und auch dann nur nach ausdrücklicher Freigabe.
+
+---
+
+## Stand
+
+| Bereich | Stand |
+| --- | --- |
+| Netz-Scan, Ports, Browser öffnen | fertig |
+| Befunde aus dem Scan (Telnet, FTP, SMB) | fertig |
+| WLAN-Verbindung, Funknetze, AP-Erkennung | fertig |
+| WLAN-Empfehlungen mit UniFi/Huawei-Bezug | fertig |
+| Access Point orten: Nullmessung, Richtungspfeil, wärmer/kälter | fertig |
+| Grundriss aus Foto, Messpunkte, Überlappungskarte | fertig |
+| Grundriss selbst skizzieren, ARCore | offen |
+| Geräteerkennung über Routing-Tabelle, SNMP, Hostname, Ports | fertig |
+| SNMP-Zugänge pflegen und prüfen (SNMPv2c, lesend) | fertig |
+| Topologie-Baum aus echten Daten | fertig, ohne Port-Zuordnung |
+| Port- und VLAN-Zuordnung über Bridge-MIB und LLDP | offen |
+| SNMPv3 | offen |
+| Speedtest, Sprachtest (MOS) | offen |
+| PDF-Bericht | offen |
+
+---
+
+## Raumaufzeichnung auf einem Grundriss
+
+Der Tab **Plan** beantwortet die Frage, die sich am Bildschirm nicht beantworten lässt: **wo** im
+Gebäude überlappen die Zellen. Dafür braucht es keinen Plan vom Kunden.
+
+### Ablauf
+
+1. **Bild wählen.** In gewerblichen Gebäuden hängen Flucht- und Rettungspläne an den Ausgängen und
+   im Treppenhaus – fotografieren und auswählen. Ein Plan-PDF oder ein Ausdruck geht genauso.
+   Die Auswahl läuft über die Systemauswahl, die App braucht dafür keinen Speicherzugriff.
+2. **Entzerren.** Die vier Ecken des Plans antippen, im Uhrzeigersinn ab oben links. Das schräg
+   aufgenommene Foto wird auf ein Rechteck gezogen. Ist das Bild schon gerade, überspringen.
+3. **Maßstab.** Zwei Punkte mit bekanntem Abstand antippen und das Maß eingeben – eine Türbreite,
+   eine Wand, eine abgeschrittene Strecke.
+4. **Messen.** Durch die Räume gehen und jeweils antippen, wo man steht. Die App stößt dort einen
+   WLAN-Scan an und speichert alle hörbaren Access Points mit ihrer Empfangsstärke.
+
+### Was die Karte zeigt
+
+Die Messpunkte lassen sich nach zwei Größen einfärben, jeweils für eine wählbare SSID:
+
+| Darstellung | Bedeutung |
+| --- | --- |
+| **Überlappung** | Wie viele Access Points dieser SSID hier über −70 dBm zu hören sind. Grün bei einem, rot ab vier – das ist die Karte, die Roaming-Probleme sichtbar macht. |
+| **Empfangsstärke** | Der stärkste Messwert dieser SSID an diesem Punkt. Zeigt Löcher in der Abdeckung. |
+
+Der Plan lässt sich zoomen und verschieben, damit sich Messpunkte genau setzen lassen.
+
+### Wo das gespeichert wird
+
+Das entzerrte Bild als PNG und die Messpunkte als JSON im eigenen Speicher der App
+(`filesDir/plans/`). Nichts davon verlässt das Gerät.
+
+### Grenzen
+
+- **Automatisch geht das nicht.** Android hat keine brauchbare Innenraum-Ortung: GPS fällt in
+  Gebäuden aus, und eine Laufspur aus Schrittzähler und Kompass driftet, weil das Magnetfeld
+  neben Stahlträgern, Kabeltrassen und Serverschränken unbrauchbar ist – also genau dort, wo
+  gemessen wird. Deshalb tippt man den Standort selbst an.
+- **Die Entzerrung ist eine Näherung.** Das Seitenverhältnis kommt aus den Mittelwerten der
+  gegenüberliegenden Kanten, nicht aus einer Kamerakalibrierung. Für einen Grundriss reicht das,
+  weil der Maßstab danach ohnehin an einer bekannten Strecke gesetzt wird.
+- **Ein Messpunkt je Antippen.** Jeder Punkt kostet einige Sekunden, weil Android den Scan
+  drosselt. Für einen Raum genügen meist zwei bis drei Punkte.
+
+Für WLAN-Optimierung reicht eine Skizze mit den richtigen Räumen, den richtigen Türen und
+Abständen auf etwa 10 % genau. Mehr Genauigkeit ändert an keiner Empfehlung etwas.
+
+### Noch offen
+
+- **Selbst skizzieren**, wenn gar kein Plan zu fotografieren ist: Räume als Polygone auf einem
+  Raster, Längen per Laser-Entfernungsmesser oder abgeschritten.
+- **Kamera mit ARCore**: Raumecken antippen, die App zieht das Polygon. Nur auf zertifizierten
+  Geräten, braucht Licht und Struktur, und das Tracking reißt durch Türen und dunkle Flure ab –
+  also raumweise, als Bequemlichkeit obendrauf.
+- **Stockwerke** über den Luftdrucksensor trennen (erkennt einen Wechsel auf etwa ±1 m).
+
+---
+
+## Bauen
+
+Voraussetzung: JDK 17 oder neuer und das Android SDK (Plattform 35, Build-Tools).
+
+```bash
+cd android
+./gradlew assembleDebug
+# Ergebnis: app/build/outputs/apk/debug/app-debug.apk
+```
+
+Die CI baut die APK bei jeder Änderung unter `android/` und hängt sie als Artefakt an den Lauf:
+[`.github/workflows/android.yml`](../.github/workflows/android.yml).
+
+### Aufbau im Code
+
+| Pfad | Inhalt |
+| --- | --- |
+| `MainActivity.kt` | Navigation, Tabs und Unterbereiche |
+| `ScanViewModel.kt` | Zustand von Netz-Scan und WLAN |
+| `scan/LanScanner.kt` | Geräte- und Portsuche im eigenen Netz |
+| `wifi/Ap.kt` | Access Point, Band, Kanal, dBm-Deutung |
+| `wifi/WifiScanner.kt` | WLAN-Scan und Berechtigungen |
+| `wifi/WifiAdvisor.kt` | die Empfehlungsregeln |
+| `PlanViewModel.kt` | Schritte und Zustand der Grundriss-Erfassung |
+| `plan/` | Grundriss: Entzerren, Messpunkte, Speicher |
+| `ui/` | Theme, Bausteine und Screens |
+
+Das Logo kommt aus [`brand/render.py`](../brand/render.py): das Zeichen steckt als Vektor in
+`res/drawable/ic_launcher_foreground.xml`, die Kachel in `ic_launcher_background` (`#0060E0`).

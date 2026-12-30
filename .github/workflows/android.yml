@@ -1,0 +1,58 @@
+name: Android
+
+# Baut die Android-App "Wachtl Scan" und hängt die APK an den Lauf.
+on:
+  push:
+    branches: [main]
+    paths: ["android/**", ".github/workflows/android.yml"]
+  pull_request:
+    paths: ["android/**", ".github/workflows/android.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    name: APK bauen
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # releases/ (über 1 GB fertige Setups) braucht dieser Job nicht
+          sparse-checkout: android
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # Das Runner-Image bringt das Android-SDK mit; fehlende Plattformen und
+      # Build-Tools lädt das Android-Gradle-Plugin selbst nach.
+      - name: Build prüfen
+        working-directory: android
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon lintDebug assembleDebug
+
+      - name: APK hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: wachtl-scan-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Lint-Bericht hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wachtl-scan-lint
+          path: android/app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore

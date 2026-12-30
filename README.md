@@ -50,6 +50,7 @@ Windows-Probes (C#-Dienst) ──HTTPS, nur ausgehend──▶ Traefik ─▶ Fl
 | Werkzeuge (neu) | Ping, MTU, Traceroute, DNS, Port, HTTP(S), Zertifikat, IP-Info als Einzeltest von einer Probe aus, mit Fortschrittsbalken wie in Hop7 ([docs/WERKZEUGE.md](docs/WERKZEUGE.md)) |
 | Gateway-Erkennung (neu) | Gateway je Standort mit Hersteller und Modell (FRITZ!Box, UniFi, Sophos, FortiGate, Juniper SSR …) als Wurzel des Topologie-Baums, der sich auch ohne Switches selbst aufbaut ([docs/TOPOLOGIE.md](docs/TOPOLOGIE.md#gateway-automatisch-erkennen)) |
 | Ausfälle (0.3) | Übersicht mit Dauer und Ursache (Probe/Standort, Gateway/LAN, WAN, Ziel), Folgestörungen zusammengefasst |
+| Android-App (neu) | „Wachtl Scan“ für Consultants vor Ort: Netzscan mit offenen Ports (Tippen öffnet den Browser), WLAN-Messung mit AP-Erkennung je SSID und Empfehlungen zur WLAN-Optimierung aus den Messwerten, je mit der passenden Einstellung in UniFi und Huawei ([docs/ANDROID-APP.md](docs/ANDROID-APP.md), [Handbuch](docs/ANDROID-WLAN-EMPFEHLUNGEN.md)) |
 
 Alle Mess-Einstellungen: [docs/MESSUNGEN.md](docs/MESSUNGEN.md).
 

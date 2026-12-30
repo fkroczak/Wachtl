@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Markenfarben, identisch zu brand/render.py und server/wachtl/static/app.css -->
+    <color name="wachtl_blue">#0060E0</color>
+    <color name="wachtl_ink">#15171A</color>
+    <color name="ic_launcher_background">#0060E0</color>
+</resources>
