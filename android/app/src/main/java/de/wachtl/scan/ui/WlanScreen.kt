@@ -99,7 +99,7 @@ fun FunknetzeScreen(
     aps: List<Ap>,
     blocker: WifiScanner.Blocker?,
     scanning: Boolean,
-    ageMs: Long?,
+    diagnosis: WifiScanner.Diagnosis?,
     onRequestPermission: () -> Unit,
     onOpenSettings: (WifiScanner.Blocker) -> Unit,
     onHunt: (Ap) -> Unit,
@@ -109,12 +109,7 @@ fun FunknetzeScreen(
         return
     }
     if (aps.isEmpty()) {
-        Hint(
-            if (scanning) "Scan läuft" else "Noch keine Funknetze",
-            if (scanning) "Android misst gerade. Das dauert einige Sekunden."
-            else "Tippe oben auf Scannen. Wenn danach nichts erscheint, hat Android den " +
-                "Scan abgelehnt: Es erlaubt nur etwa vier Scans in zwei Minuten.",
-        )
+        EmptyWithDiagnosis(scanning, diagnosis, onRequestPermission)
         return
     }
     val nets = WifiAdvisor.networks(aps)
@@ -250,6 +245,84 @@ private fun Labelled(label: String, text: String) {
         Spacer(Modifier.height(2.dp))
         Text(text, color = W.Ink, fontSize = 13.sp, lineHeight = 19.sp)
     }
+}
+
+/**
+ * Leere Liste, aber mit Zahlen statt Vermutungen.
+ *
+ * Wenn ein Gerät trotz erteilter Berechtigung nichts liefert, hilft nur zu sehen, was das
+ * System tatsächlich meldet: welche Freigaben gelten, ob die Standortdienste laufen, wie viele
+ * Einträge im Zwischenspeicher stehen und wie alt der jüngste ist.
+ */
+@Composable
+private fun EmptyWithDiagnosis(
+    scanning: Boolean,
+    diagnosis: WifiScanner.Diagnosis?,
+    onRequestPermission: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxSize().padding(W.Pad),
+        verticalArrangement = Arrangement.spacedBy(W.Gap),
+    ) {
+        Card {
+            Text(
+                if (scanning) "Scan läuft" else "Noch keine Funknetze",
+                color = W.Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (scanning) "Android misst gerade. Das dauert einige Sekunden."
+                else "Tippe oben auf Scannen. Kommt danach nichts, lehnt Android den Scan ab: " +
+                    "Es erlaubt im Vordergrund nur etwa vier Scans in zwei Minuten. Dauerhaft " +
+                    "schneller geht es nur, wenn in den Entwickleroptionen des Handys die " +
+                    "WLAN-Scan-Drosselung abgeschaltet wird.",
+                color = W.Muted, fontSize = 13.sp, lineHeight = 19.sp,
+            )
+        }
+        if (diagnosis != null) {
+            SectionTitle("Was das System meldet")
+            ListGroup {
+                DiagnosisRow("Standort-Berechtigung", diagnosis.fineLocation,
+                    "nötig für Netznamen und Liste")
+                Divider()
+                DiagnosisRow("Geräte in der Nähe", diagnosis.nearbyDevices,
+                    "ab Android 13 nötig")
+                Divider()
+                DiagnosisRow("Standortdienste", diagnosis.locationServices,
+                    "Systemschalter, nicht die App")
+                Divider()
+                DiagnosisRow("WLAN eingeschaltet", diagnosis.wifiOn, null)
+                Divider()
+                ListRow(
+                    "Einträge im Zwischenspeicher",
+                    diagnosis.ageMs?.let { "jüngster vor ${it / 1000} s" }
+                        ?: "noch nichts gemessen",
+                    trailing = {
+                        Text("${diagnosis.results}", color = W.Ink, fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold)
+                    },
+                )
+            }
+            if (!diagnosis.fineLocation || !diagnosis.nearbyDevices) {
+                PrimaryButton("Berechtigungen erteilen", onClick = onRequestPermission)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosisRow(label: String, ok: Boolean, note: String?) {
+    ListRow(
+        label,
+        note,
+        trailing = {
+            Badge(
+                if (ok) "ja" else "nein",
+                if (ok) W.Ok else W.Bad,
+                if (ok) W.OkBg else W.BadBg,
+            )
+        },
+    )
 }
 
 /**

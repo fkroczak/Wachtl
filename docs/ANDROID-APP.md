@@ -20,7 +20,7 @@ Die App hat unten vier Tabs. Was zusammengehört, liegt im selben Tab als Unterb
 | --- | --- | --- |
 | **Start** | – | Kennzahlen, Scan starten, offene Punkte, Hinweis auf den autorisierten Test |
 | **Netz** | Geräte | IP-Liste mit offenen Ports; Tippen auf 80/443/8080 … öffnet den Browser |
-| | Topologie | Baum aus dem Scan: Gateway aus der Routing-Tabelle, Infrastruktur über SNMP |
+| | Topologie | Ports mit VLAN, Geschwindigkeit und angeschlossenem Gerät, über SNMP gelesen |
 | **WLAN** | Verbindung | Eigene Verbindung: Signal, Kanal, Rate, dBm-Legende |
 | | Funknetze | Alle SSIDs mit ihren Access Points, Kanal, Breite, Verschlüsselung |
 | | Optimierung | Empfehlungen aus den Messwerten, je mit UniFi- und Huawei-Einstellung |
@@ -114,24 +114,60 @@ Stelle zählen aber nur die Winkel zueinander. Diese Hinweise stehen auch im Suc
 
 ---
 
-## Netzbaum (Tab Netz → Topologie)
+## Netzbaum: Ports und VLANs (Tab Netz → Topologie)
 
-Der Baum zeigt nur, was die App wirklich weiß:
+Vor dem Lesen steht dort, was schon aus dem Scan bekannt ist: Gateway aus der Standardroute,
+Infrastruktur, übrige Geräte. **„Topologie lesen"** holt dann die Einzelheiten über SNMP.
 
-* **Gateway** aus der Standardroute des Handys, nicht geraten.
-* **Infrastruktur** – alles, was sich über SNMP oder über eindeutige Hostnamen als Switch,
-  Access Point oder Controller zu erkennen gibt.
-* **Übrige Geräte** darunter, mit ihrer Geräteart.
+### Was gelesen wird
 
-**Welcher Port welches Gerät trägt, steht noch nicht im Baum.** Dafür braucht es einen Walk über
-die Bridge-MIB (`dot1dTpFdbPort`) und über LLDP (`lldpRemTable`), und die VLANs über
-`dot1qVlanStaticName`. Das liest die App noch nicht, und deshalb behauptet sie es auch nicht –
-die Geräte stehen nebeneinander statt an ihren Ports.
+| Tabelle | OID | Wofür |
+| --- | --- | --- |
+| `ifName`, `ifDescr`, `ifAlias` | `1.3.6.1.2.1.31.1.1.1.1`, `…2.2.1.2`, `…31.1.1.1.18` | Portname und die Beschriftung des Administrators |
+| `ifOperStatus`, `ifHighSpeed`, `ifType` | `…2.2.1.8`, `…31.1.1.1.15`, `…2.2.1.3` | belegt, Geschwindigkeit, virtuelle Schnittstellen aussortieren |
+| `dot1dBasePortIfIndex` | `1.3.6.1.2.1.17.1.4.1.2` | Bridge-Port → Schnittstelle |
+| `dot1qTpFdbPort`, sonst `dot1dTpFdbPort` | `…17.7.1.2.2.1.2`, `…17.4.3.1.2` | welche MAC-Adressen an welchem Port gelernt wurden |
+| `dot1qPvid` | `1.3.6.1.2.1.17.7.1.4.5.1.1` | ungetaggtes VLAN je Port |
+| `dot1qVlanStaticName`, Egress- und Untagged-Masken | `…17.7.1.4.3.1.1/.2/.4` | VLAN-Namen, getaggte VLANs je Port |
+| `lldpRemSysName`, `lldpRemPortId`, `lldpRemSysDesc` | `1.0.8802.1.1.2.1.4.1.1.9/.7/.10` | welcher Nachbar an welchem Port steckt |
+| `ipNetToMediaPhysAddress` | `1.3.6.1.2.1.4.22.1.2` | ARP-Tabelle des Gateways: aus einer MAC wird eine IP |
 
-Antwortet kein Gerät auf SNMP, sagt der Baum das und verweist auf Befunde › Zugänge. Dort lässt
-sich eine eigene Community eintragen; sie bleibt nur im Arbeitsspeicher und wird nicht abgelegt.
-Bei UniFi wird SNMP im Netzwerk-Controller unter Einstellungen › System gesetzt, bei Huawei mit
+Gelesen wird mit **GETBULK** (SNMPv2c, 25 Zeilen je Anfrage); antwortet ein Gerät darauf nicht,
+fällt die Abfrage auf GETNEXT zurück. Je Zweig gelten Grenzen von 2000 Zeilen und 8 Sekunden,
+damit eine große Adresstabelle die App nicht aufhält. Es wird **nur gelesen**, nie geschrieben.
+
+### Wie daraus ein Port mit Inhalt wird
+
+1. Die Adresstabelle zählt **Bridge-Ports**, nicht Schnittstellen – `dot1dBasePortIfIndex`
+   übersetzt das.
+2. Die gelernten MAC-Adressen gehen durch die **ARP-Tabelle des Gateways** und werden so zu IPs,
+   und über den Scan zu Gerätenamen.
+3. **LLDP** sticht die Adresstabelle: Meldet sich am Port ein Nachbar selbst, steht dessen Name
+   da statt einer geratenen Zuordnung.
+4. Ein Port mit mehr als vier gelernten Adressen oder mit einem Switch als Nachbarn gilt als
+   **Uplink** und wird so gekennzeichnet.
+
+LLDP zählt die eigenen Ports in einer eigenen Nummernreihe. Bei vielen Geräten ist sie gleich
+dem `ifIndex`, bei anderen nicht – deshalb wird zuerst über den Portnamen zugeordnet, den LLDP
+selbst meldet, und erst danach über die Nummer.
+
+### Was fehlt, wird benannt
+
+Gibt ein Gerät eine Tabelle nicht heraus, steht das unter dem Gerät als Lücke: keine
+Bridge-Port-Tabelle, keine VLAN-Tabelle, keine Adresstabelle, keine LLDP-Nachbarn. Das ist
+Absicht – eine fehlende Auskunft ist eine Information, eine erfundene Zuordnung ist ein Schaden.
+
+Antwortet kein Gerät auf SNMP, verweist der Baum auf Befunde › Zugänge. Dort lässt sich eine
+eigene Community eintragen; sie bleibt nur im Arbeitsspeicher und wird nicht abgelegt. Bei UniFi
+wird SNMP im Netzwerk-Controller unter Einstellungen › System gesetzt, bei Huawei mit
 `snmp-agent community read <name>`.
+
+### Geprüft
+
+`android/app/src/test/java/de/wachtl/scan/scan/SnmpTest.kt` prüft die SNMP-Schicht gegen einen
+echten Agenten auf `127.0.0.1` (net-snmp genügt): GETBULK-Kodierung, Abbruch am Ende eines
+Zweiges, Tabellenindizes, OID-Teile über 127 (die LLDP-OID beginnt mit `1.0.8802`) und
+vorzeichenlose Zahlen. Läuft kein Agent, werden diese Tests übersprungen statt rot.
 
 ---
 
@@ -192,8 +228,8 @@ Zugangs-Bereich umgesetzt ist, und auch dann nur nach ausdrücklicher Freigabe.
 | Grundriss selbst skizzieren, ARCore | offen |
 | Geräteerkennung über Routing-Tabelle, SNMP, Hostname, Ports | fertig |
 | SNMP-Zugänge pflegen und prüfen (SNMPv2c, lesend) | fertig |
-| Topologie-Baum aus echten Daten | fertig, ohne Port-Zuordnung |
-| Port- und VLAN-Zuordnung über Bridge-MIB und LLDP | offen |
+| Topologie-Baum aus echten Daten | fertig |
+| Port- und VLAN-Zuordnung über Bridge-MIB, Q-BRIDGE und LLDP | fertig |
 | SNMPv3 | offen |
 | Speedtest, Sprachtest (MOS) | offen |
 | PDF-Bericht | offen |

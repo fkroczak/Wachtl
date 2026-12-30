@@ -7,15 +7,14 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 
     <!--
-      Android gibt die Liste der Funknetze nur mit Standort-Berechtigung heraus.
-      Ab Android 13 reicht NEARBY_WIFI_DEVICES; die App leitet daraus keinen Aufenthaltsort ab.
+      Android gibt die Liste der Funknetze und den Namen des verbundenen Netzes nur mit
+      Standort-Berechtigung heraus. NEARBY_WIFI_DEVICES deckt ab Android 13 zwar den Scan ab,
+      aber nicht WifiInfo.getSSID(): Ohne Standort meldet Android dort <unknown ssid>, und bei
+      etlichen Herstellern bleibt auch die Scan-Liste leer. Deshalb wird die Berechtigung auf
+      allen Android-Versionen angefragt. Einen Aufenthaltsort ermittelt die App nicht.
     -->
-    <uses-permission
-        android:name="android.permission.ACCESS_FINE_LOCATION"
-        android:maxSdkVersion="32" />
-    <uses-permission
-        android:name="android.permission.ACCESS_COARSE_LOCATION"
-        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission
         android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:usesPermissionFlags="neverForLocation"

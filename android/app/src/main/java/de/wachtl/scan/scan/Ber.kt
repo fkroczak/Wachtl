@@ -14,7 +14,21 @@ internal object Ber {
     const val OID = 0x06
     const val SEQUENCE = 0x30
     const val GET_REQUEST = 0xA0
+    const val GET_NEXT_REQUEST = 0xA1
     const val GET_RESPONSE = 0xA2
+    const val GET_BULK_REQUEST = 0xA5
+
+    /** Zähler, Messwerte und Zeitangaben: wie INTEGER zu lesen, aber ohne Vorzeichen. */
+    const val IP_ADDRESS = 0x40
+    const val COUNTER32 = 0x41
+    const val GAUGE32 = 0x42
+    const val TIME_TICKS = 0x43
+    const val COUNTER64 = 0x46
+
+    /** Antworten, die sagen: dieses Feld gibt es hier nicht. */
+    const val NO_SUCH_OBJECT = 0x80
+    const val NO_SUCH_INSTANCE = 0x81
+    const val END_OF_MIB_VIEW = 0x82
 
     // ---------------------------------------------------------------- schreiben
     fun length(value: Int): ByteArray = when {
@@ -87,6 +101,26 @@ internal object Ber {
         }
         if (length < 0 || position + length > buffer.size) return null
         return Element(tag, position, length, position + length)
+    }
+
+    /** Zahl aus INTEGER, Counter, Gauge oder TimeTicks. Vorzeichenlos gelesen. */
+    fun number(buffer: ByteArray, element: Element): Long? {
+        if (element.length == 0 || element.length > 8) return null
+        var value = 0L
+        for (i in element.start until element.start + element.length) {
+            value = (value shl 8) or (buffer[i].toInt() and 0xFF).toLong()
+        }
+        return value
+    }
+
+    /** Rohbytes, etwa eine MAC-Adresse oder eine Port-Bitmaske. */
+    fun bytes(buffer: ByteArray, element: Element): ByteArray =
+        buffer.copyOfRange(element.start, element.start + element.length)
+
+    /** Eine MAC-Adresse in der üblichen Schreibweise. */
+    fun mac(raw: ByteArray): String? {
+        if (raw.size != 6) return null
+        return raw.joinToString(":") { "%02x".format(it.toInt() and 0xFF) }
     }
 
     fun text(buffer: ByteArray, element: Element): String =

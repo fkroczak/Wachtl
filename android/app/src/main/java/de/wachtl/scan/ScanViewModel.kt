@@ -3,9 +3,12 @@ package de.wachtl.scan
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import de.wachtl.scan.model.DeviceKind
 import de.wachtl.scan.model.ScanState
+import de.wachtl.scan.model.TopologyState
 import de.wachtl.scan.scan.LanScanner
 import de.wachtl.scan.scan.Snmp
+import de.wachtl.scan.scan.TopologyReader
 import de.wachtl.scan.wifi.Ap
 import de.wachtl.scan.wifi.Heading
 import de.wachtl.scan.wifi.HuntMode
@@ -30,6 +33,8 @@ data class WifiState(
     val blocker: WifiScanner.Blocker? = null,
     /** Wie alt der jüngste Messwert ist. */
     val ageMs: Long? = null,
+    /** Was gerade gilt – wird gezeigt, wenn die Liste leer bleibt. */
+    val diagnosis: WifiScanner.Diagnosis? = null,
     val scanning: Boolean = false,
 )
 
@@ -52,7 +57,11 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     private val _note = MutableStateFlow<String?>(null)
     val note: StateFlow<String?> = _note.asStateFlow()
 
+    private val _topology = MutableStateFlow(TopologyState())
+    val topology: StateFlow<TopologyState> = _topology.asStateFlow()
+
     private var job: Job? = null
+    private var topologyJob: Job? = null
     private var huntJob: Job? = null
     private var headingJob: Job? = null
     private var wifiJob: Job? = null
@@ -98,10 +107,74 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             }.onSuccess { devices ->
                 val secs = ((System.currentTimeMillis() - started) / 1000).toInt()
                 _state.value = ScanState.Done(devices, subnet.cidr, secs)
+                // Eine alte Topologie passt nicht mehr zu einem neuen Scan.
+                _topology.value = TopologyState()
                 say("Scan fertig: ${devices.size} Geräte.")
             }.onFailure { e ->
                 _state.value = ScanState.Failed(e.message ?: "Scan fehlgeschlagen")
                 say("Scan fehlgeschlagen.")
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Topologie
+    /**
+     * Liest Ports, VLANs und Nachbarn der Geräte, die auf SNMP antworten.
+     *
+     * Das läuft bewusst nicht beim Netz-Scan mit: Ein Durchlauf über Schnittstellen,
+     * Adresstabelle, VLANs und LLDP dauert je Gerät einige Sekunden, und oft will man nur
+     * schnell wissen, was im Netz hängt.
+     */
+    fun readTopology() {
+        if (topologyJob?.isActive == true) return
+        val done = _state.value as? ScanState.Done ?: run {
+            say("Erst das Netz scannen.")
+            return
+        }
+        val switches = done.devices.filter { it.snmp != null && it.isInfrastructure }
+        if (switches.isEmpty()) {
+            _topology.value = TopologyState(
+                error = "Kein Gerät antwortet auf SNMP. Ohne SNMP gibt kein Switch seine Ports preis."
+            )
+            say("Kein Gerät antwortet auf SNMP.")
+            return
+        }
+        topologyJob = viewModelScope.launch {
+            _topology.value = TopologyState(reading = true, progress = "beginnt …")
+            runCatching {
+                // Die ARP-Tabelle des Gateways macht aus den gelernten MAC-Adressen IPs.
+                val gateway = done.devices.firstOrNull {
+                    it.kind == DeviceKind.Gateway && it.snmp != null
+                }
+                val macToIp = gateway?.let { device ->
+                    _topology.update { it.copy(progress = "ARP-Tabelle des Gateways") }
+                    TopologyReader.arpTable(device.ip, device.snmp!!.community)
+                }.orEmpty()
+
+                val read = switches.mapIndexed { index, device ->
+                    TopologyReader.read(device, device.snmp!!.community) { step ->
+                        _topology.update {
+                            it.copy(
+                                progress = "${device.displayName} " +
+                                    "(${index + 1} von ${switches.size}): $step"
+                            )
+                        }
+                    }
+                }
+                read to macToIp
+            }.onSuccess { (read, macToIp) ->
+                _topology.value = TopologyState(
+                    switches = read,
+                    macToIp = macToIp,
+                    readAt = System.currentTimeMillis(),
+                )
+                val ports = read.sumOf { it.activePorts.size }
+                say("Gelesen: ${read.size} Geräte, $ports aktive Ports.")
+            }.onFailure { e ->
+                _topology.value = TopologyState(
+                    error = e.message ?: "Die Topologie ließ sich nicht lesen."
+                )
+                say("Topologie nicht lesbar.")
             }
         }
     }
@@ -135,6 +208,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 hasPermission = WifiScanner.hasPermission(ctx),
                 blocker = WifiScanner.blocker(ctx),
                 ageMs = WifiScanner.lastScanAgeMs(ctx),
+                diagnosis = WifiScanner.diagnose(ctx),
             )
         }
     }
@@ -155,6 +229,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                         hasPermission = WifiScanner.hasPermission(ctx),
                         blocker = WifiScanner.blocker(ctx),
                         ageMs = WifiScanner.lastScanAgeMs(ctx),
+                        diagnosis = WifiScanner.diagnose(ctx),
                         scanning = false,
                     )
                 }
