@@ -18,18 +18,37 @@ import androidx.core.content.ContextCompat
  */
 object WifiScanner {
 
-    /** Berechtigungen, die für Scan-Ergebnisse nötig sind. */
+    /**
+     * Berechtigungen, die für Scan-Ergebnisse nötig sind.
+     *
+     * Ab Android 13 reicht NEARBY_WIFI_DEVICES. Davor hängt es am Standort: Beide Stufen werden
+     * angefragt, weil das System sonst keine Wahl zwischen genau und ungefähr anbieten kann.
+     */
     fun requiredPermissions(): Array<String> =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES, Manifest.permission.ACCESS_FINE_LOCATION)
+            arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
         } else {
-            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
         }
 
-    fun hasPermission(context: Context): Boolean =
-        requiredPermissions().any {
-            ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
-        }
+    /**
+     * Ob die Liste der Funknetze gelesen werden darf.
+     *
+     * Ab Android 10 gibt das System die Liste nur mit der genauen Standortberechtigung heraus;
+     * die ungefähre allein genügt dort nicht und liefert eine leere Liste.
+     */
+    fun hasPermission(context: Context): Boolean = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+            granted(context, Manifest.permission.NEARBY_WIFI_DEVICES)
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+            granted(context, Manifest.permission.ACCESS_FINE_LOCATION)
+        else ->
+            granted(context, Manifest.permission.ACCESS_FINE_LOCATION) ||
+                granted(context, Manifest.permission.ACCESS_COARSE_LOCATION)
+    }
+
+    private fun granted(context: Context, permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
     /** Zuletzt bekannte Umgebung. Leer, wenn die Berechtigung fehlt. */
     fun lastResults(context: Context): List<Ap> =

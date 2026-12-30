@@ -54,4 +54,5 @@ val IcHelp = icon(
     "help",
     "M12 2a10 10 0 100 20 10 10 0 000-20Zm1 15h-2v-2h2Zm1.9-7.5-.9.9c-.7.7-1 1.2-1 2.1h-2v-.5c0-.9.4-1.7 1-2.3l1.2-1.2a1.5 1.5 0 10-2.6-1H8.6a3.5 3.5 0 116 2Z",
 )
+val IcPlan = icon("plan", "M3 3h8v7H3Zm10 0h8v4h-8ZM3 12h8v9H3Zm10 -3h8v12h-8Z")
 val IcDoc = icon("doc", "M6 2h9l5 5v15H6Zm8 1.5V8h4.5ZM8 13h8v1.6H8Zm0 3h8v1.6H8Z")

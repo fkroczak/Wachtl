@@ -175,6 +175,26 @@ fun PrimaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
     )
 }
 
+/** Zweitrangige Aktion neben der blauen Hauptaktion. */
+@Composable
+fun SecondaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Text(
+        text,
+        color = if (enabled) W.Ink else W.Muted,
+        fontSize = 15.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(W.Bg)
+            .border(1.dp, W.Line, RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .heightIn(min = 50.dp)
+            .wrapContentHeight(Alignment.CenterVertically),
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+    )
+}
+
 /** Antippbarer Port, öffnet den Browser. */
 @Composable
 fun PortChip(label: String, clickable: Boolean, onClick: () -> Unit) {

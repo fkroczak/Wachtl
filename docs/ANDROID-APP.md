@@ -11,7 +11,7 @@ Quelle: [`android/`](../android) · Empfehlungs-Handbuch: [ANDROID-WLAN-EMPFEHLU
 
 ---
 
-## Aufbau: vier Bereiche
+## Aufbau: fünf Bereiche
 
 Die App hat unten vier Tabs. Was zusammengehört, liegt im selben Tab als Unterbereich
 (Segment-Leiste oben).
@@ -25,6 +25,7 @@ Die App hat unten vier Tabs. Was zusammengehört, liegt im selben Tab als Unterb
 | | Funknetze | Alle SSIDs mit ihren Access Points, Kanal, Breite, Verschlüsselung |
 | | Optimierung | Empfehlungen aus den Messwerten, je mit UniFi- und Huawei-Einstellung |
 | | Orten | Einen Access Point suchen: laufende Messung mit wärmer/kälter (siehe unten) |
+| **Plan** | – | Grundriss aufnehmen und Messpunkte darauf setzen (siehe unten) |
 | **Befunde** | Liste | Auffällige Dienste aus dem Scan, nach Dringlichkeit |
 | | Zugänge | SNMP-Zugänge und PDF-Bericht (noch nicht umgesetzt) |
 
@@ -90,11 +91,19 @@ Point. Diese Hinweise stehen auch im Suchmodus selbst.
 | --- | --- | --- |
 | `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE` | Scan, eigene Netzdaten | immer, ohne Nachfrage |
 | `NEARBY_WIFI_DEVICES` | Liste der Funknetze | ab Android 13, wird erfragt |
-| `ACCESS_FINE_LOCATION` | Liste der Funknetze | bis Android 12, wird erfragt |
+| `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` | Liste der Funknetze | bis Android 12, werden erfragt |
 
 Android gibt die Liste der Funknetze nur mit einer dieser Berechtigungen heraus. Die App leitet
 daraus **keinen Aufenthaltsort** ab; sie liest nur, welche Access Points zu hören sind. Ab
 Android 13 ist die Berechtigung mit `neverForLocation` gekennzeichnet.
+
+Bis Android 12 werden beide Standortstufen angefragt, weil das System sonst keine Wahl zwischen
+genau und ungefähr anbieten kann. Ab Android 10 genügt die ungefähre Stufe allein allerdings
+nicht: Das System liefert dann eine leere Liste. Die App prüft das und meldet die fehlende
+Berechtigung, statt einfach nichts anzuzeigen.
+
+Der Grundriss wird über die **Systemauswahl für Bilder** geholt. Dafür braucht die App keine
+Speicherberechtigung.
 
 ---
 
@@ -129,7 +138,8 @@ Zugangs-Bereich umgesetzt ist, und auch dann nur nach ausdrücklicher Freigabe.
 | WLAN-Verbindung, Funknetze, AP-Erkennung | fertig |
 | WLAN-Empfehlungen mit UniFi/Huawei-Bezug | fertig |
 | Access Point orten (wärmer/kälter) | fertig |
-| Raumaufzeichnung auf einem Grundriss | geplant, siehe unten |
+| Grundriss aus Foto, Messpunkte, Überlappungskarte | fertig |
+| Grundriss selbst skizzieren, ARCore | offen |
 | Topologie-Baum | Beispieldaten, braucht SNMP |
 | SNMP-Zugänge, Standardzugänge prüfen | offen |
 | Speedtest, Sprachtest (MOS) | offen |
@@ -137,38 +147,62 @@ Zugangs-Bereich umgesetzt ist, und auch dann nur nach ausdrücklicher Freigabe.
 
 ---
 
-## Geplant: Raumaufzeichnung
+## Raumaufzeichnung auf einem Grundriss
 
-Ziel ist eine Karte je Ebene, die zeigt, **wo wie viele Access Points gleichzeitig laut zu hören
-sind** – genau die Überlappung, die Roaming-Probleme verursacht –, dazu die Abdeckung je AP und
-die Zellgrenzen. Damit lässt sich dem Kunden das Problem zeigen statt vorrechnen.
+Der Tab **Plan** beantwortet die Frage, die sich am Bildschirm nicht beantworten lässt: **wo** im
+Gebäude überlappen die Zellen. Dafür braucht es keinen Plan vom Kunden.
 
-**Automatisch geht das auf Android nicht.** Es gibt keine brauchbare Innenraum-Ortung: GPS fällt
-in Gebäuden aus, und eine Laufspur aus Schrittzähler und Kompass driftet, weil das Magnetfeld
-neben Stahlträgern, Kabeltrassen und Serverschränken unbrauchbar ist – also genau dort, wo
-gemessen wird. Der Luftdrucksensor kann immerhin einen **Stockwerkwechsel** erkennen (etwa ±1 m)
-und Messpunkte der richtigen Ebene zuordnen.
+### Ablauf
 
-Der Weg ist deshalb eine geführte Aufzeichnung: Der Consultant tippt an, wo er steht, die App
-schreibt dort alle hörbaren BSSIDs mit dBm mit.
+1. **Bild wählen.** In gewerblichen Gebäuden hängen Flucht- und Rettungspläne an den Ausgängen und
+   im Treppenhaus – fotografieren und auswählen. Ein Plan-PDF oder ein Ausdruck geht genauso.
+   Die Auswahl läuft über die Systemauswahl, die App braucht dafür keinen Speicherzugriff.
+2. **Entzerren.** Die vier Ecken des Plans antippen, im Uhrzeigersinn ab oben links. Das schräg
+   aufgenommene Foto wird auf ein Rechteck gezogen. Ist das Bild schon gerade, überspringen.
+3. **Maßstab.** Zwei Punkte mit bekanntem Abstand antippen und das Maß eingeben – eine Türbreite,
+   eine Wand, eine abgeschrittene Strecke.
+4. **Messen.** Durch die Räume gehen und jeweils antippen, wo man steht. Die App stößt dort einen
+   WLAN-Scan an und speichert alle hörbaren Access Points mit ihrer Empfangsstärke.
 
-Woher der Grundriss kommt, wenn der Kunde keinen hat – nach Praxistauglichkeit:
+### Was die Karte zeigt
 
-1. **Fluchtwegplan abfotografieren.** In gewerblichen Gebäuden hängen Flucht- und Rettungspläne an
-   den Ausgängen. Foto, vier Ecken zum Entzerren antippen, zwei Punkte mit bekanntem Abstand für
-   den Maßstab. Löst das Problem in den meisten Objekten.
-2. **Selbst skizzieren.** Räume als Polygone auf einem Raster, Längen per Laser-Entfernungsmesser
-   oder abgeschritten (Schrittlänge einmal kalibrieren, dann ±5 bis 10 %). Funktioniert auf jedem
-   Gerät.
-3. **Kamera mit ARCore.** Raumecken antippen, die App zieht das Polygon, auf einige Zentimeter
-   genau – aber **raumweise**: nur auf zertifizierten Geräten, braucht Licht und Struktur, und das
-   Tracking reißt durch Türen und dunkle Flure ab. Als Bequemlichkeit auf Punkt 2, nicht als
-   Fundament.
-4. **GPS nur für außen.** Drinnen unbrauchbar, aber gut für den Gebäudeumriss aus OpenStreetMap
-   und die Nordrichtung.
+Die Messpunkte lassen sich nach zwei Größen einfärben, jeweils für eine wählbare SSID:
+
+| Darstellung | Bedeutung |
+| --- | --- |
+| **Überlappung** | Wie viele Access Points dieser SSID hier über −70 dBm zu hören sind. Grün bei einem, rot ab vier – das ist die Karte, die Roaming-Probleme sichtbar macht. |
+| **Empfangsstärke** | Der stärkste Messwert dieser SSID an diesem Punkt. Zeigt Löcher in der Abdeckung. |
+
+Der Plan lässt sich zoomen und verschieben, damit sich Messpunkte genau setzen lassen.
+
+### Wo das gespeichert wird
+
+Das entzerrte Bild als PNG und die Messpunkte als JSON im eigenen Speicher der App
+(`filesDir/plans/`). Nichts davon verlässt das Gerät.
+
+### Grenzen
+
+- **Automatisch geht das nicht.** Android hat keine brauchbare Innenraum-Ortung: GPS fällt in
+  Gebäuden aus, und eine Laufspur aus Schrittzähler und Kompass driftet, weil das Magnetfeld
+  neben Stahlträgern, Kabeltrassen und Serverschränken unbrauchbar ist – also genau dort, wo
+  gemessen wird. Deshalb tippt man den Standort selbst an.
+- **Die Entzerrung ist eine Näherung.** Das Seitenverhältnis kommt aus den Mittelwerten der
+  gegenüberliegenden Kanten, nicht aus einer Kamerakalibrierung. Für einen Grundriss reicht das,
+  weil der Maßstab danach ohnehin an einer bekannten Strecke gesetzt wird.
+- **Ein Messpunkt je Antippen.** Jeder Punkt kostet einige Sekunden, weil Android den Scan
+  drosselt. Für einen Raum genügen meist zwei bis drei Punkte.
 
 Für WLAN-Optimierung reicht eine Skizze mit den richtigen Räumen, den richtigen Türen und
 Abständen auf etwa 10 % genau. Mehr Genauigkeit ändert an keiner Empfehlung etwas.
+
+### Noch offen
+
+- **Selbst skizzieren**, wenn gar kein Plan zu fotografieren ist: Räume als Polygone auf einem
+  Raster, Längen per Laser-Entfernungsmesser oder abgeschritten.
+- **Kamera mit ARCore**: Raumecken antippen, die App zieht das Polygon. Nur auf zertifizierten
+  Geräten, braucht Licht und Struktur, und das Tracking reißt durch Türen und dunkle Flure ab –
+  also raumweise, als Bequemlichkeit obendrauf.
+- **Stockwerke** über den Luftdrucksensor trennen (erkennt einen Wechsel auf etwa ±1 m).
 
 ---
 
@@ -195,6 +229,8 @@ Die CI baut die APK bei jeder Änderung unter `android/` und hängt sie als Arte
 | `wifi/Ap.kt` | Access Point, Band, Kanal, dBm-Deutung |
 | `wifi/WifiScanner.kt` | WLAN-Scan und Berechtigungen |
 | `wifi/WifiAdvisor.kt` | die Empfehlungsregeln |
+| `PlanViewModel.kt` | Schritte und Zustand der Grundriss-Erfassung |
+| `plan/` | Grundriss: Entzerren, Messpunkte, Speicher |
 | `ui/` | Theme, Bausteine und Screens |
 
 Das Logo kommt aus [`brand/render.py`](../brand/render.py): das Zeichen steckt als Vektor in

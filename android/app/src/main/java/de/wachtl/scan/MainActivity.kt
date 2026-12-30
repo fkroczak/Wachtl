@@ -34,17 +34,21 @@ private val TABS = listOf(
     "Start" to IcHome,
     "Netz" to IcNetz,
     "WLAN" to IcWlan,
+    "Plan" to IcPlan,
     "Befunde" to IcShield,
 )
+
+private const val TAB_PLAN = 3
+private const val TAB_BEFUNDE = 4
 
 private val SEGMENTS = mapOf(
     1 to listOf("Geräte", "Topologie"),
     2 to listOf("Verbindung", "Funknetze", "Optimierung"),
-    3 to listOf("Liste", "Zugänge"),
+    TAB_BEFUNDE to listOf("Liste", "Zugänge"),
 )
 
 @Composable
-fun App(vm: ScanViewModel = viewModel()) {
+fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
     val context = LocalContext.current
     val scan by vm.state.collectAsStateWithLifecycle()
     val wifi by vm.wifi.collectAsStateWithLifecycle()
@@ -56,6 +60,13 @@ fun App(vm: ScanViewModel = viewModel()) {
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { vm.refreshWifi() }
+
+    val plan by planVm.ui.collectAsStateWithLifecycle()
+
+    // Bild über die Systemauswahl holen: kein Zugriff auf den Speicher nötig
+    val imagePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri -> uri?.let { planVm.pickImage(it) } }
 
     val askPermission: () -> Unit = { permissionLauncher.launch(WifiScanner.requiredPermissions()) }
     val openUrl: (String) -> Unit = { url ->
@@ -103,6 +114,7 @@ fun App(vm: ScanViewModel = viewModel()) {
         hunting -> "Empfangsstärke verfolgen"
         tab == 0 || tab == 1 -> "$subnet · ${devices?.size ?: 0} Geräte"
         tab == 2 -> wifi.info?.let { "${it.ssid} · ${it.band} · Kanal ${it.channel}" } ?: "nicht im WLAN"
+        tab == TAB_PLAN -> plan.plan?.let { "${it.points.size} Messpunkte" } ?: "noch kein Grundriss"
         else -> "aus dem letzten Scan"
     }
     val action: Pair<String, () -> Unit>? = when {
@@ -131,6 +143,19 @@ fun App(vm: ScanViewModel = viewModel()) {
                     1 -> FunknetzeScreen(wifi.aps, wifi.hasPermission, askPermission, huntAp)
                     else -> OptimierungScreen(wifi.aps, wifi.info, wifi.hasPermission, askPermission)
                 }
+                tab == TAB_PLAN -> PlanScreen(
+                    ui = plan,
+                    onPickImage = { imagePicker.launch("image/*") },
+                    onTap = { x, y -> planVm.tap(x, y) },
+                    onUndo = { planVm.undoTap() },
+                    onApplyCorners = { planVm.applyCorners() },
+                    onSkipCorners = { planVm.skipCorners() },
+                    onApplyScale = { planVm.applyScale(it) },
+                    onRemovePoint = { planVm.removeLastPoint() },
+                    onMetric = { planVm.setMetric(it) },
+                    onSsid = { planVm.setSsid(it) },
+                    onReset = { planVm.reset() },
+                )
                 else -> BefundeScreen(scan)
             }
         }
