@@ -9,3 +9,7 @@ deploy/backups/
 bin/
 obj/
 dist/
+
+# Gebaute Android-Pakete gehören nicht ins Repository; CI legt sie als Build-Artefakt ab.
+*.apk
+*.aab
