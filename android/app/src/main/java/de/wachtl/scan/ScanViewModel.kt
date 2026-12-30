@@ -9,6 +9,10 @@ import de.wachtl.scan.model.TopologyState
 import de.wachtl.scan.scan.LanScanner
 import de.wachtl.scan.scan.Snmp
 import de.wachtl.scan.scan.TopologyReader
+import de.wachtl.scan.speed.SpeedResult
+import de.wachtl.scan.speed.SpeedState
+import de.wachtl.scan.speed.SpeedTargetKind
+import de.wachtl.scan.speed.SpeedTest
 import de.wachtl.scan.wifi.Ap
 import de.wachtl.scan.wifi.Heading
 import de.wachtl.scan.wifi.HuntMode
@@ -60,8 +64,22 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     private val _topology = MutableStateFlow(TopologyState())
     val topology: StateFlow<TopologyState> = _topology.asStateFlow()
 
+    private val _speed = MutableStateFlow(SpeedState())
+    val speed: StateFlow<SpeedState> = _speed.asStateFlow()
+
+    /** Adresse einer eigenen Testdatei, etwa auf dem NAS. Nur im Speicher. */
+    private val _customUrl = MutableStateFlow("")
+    val customUrl: StateFlow<String> = _customUrl.asStateFlow()
+
+    /** Kopfdaten des Berichts. */
+    private val _site = MutableStateFlow("")
+    val site: StateFlow<String> = _site.asStateFlow()
+    private val _reportNote = MutableStateFlow("")
+    val reportNote: StateFlow<String> = _reportNote.asStateFlow()
+
     private var job: Job? = null
     private var topologyJob: Job? = null
+    private var speedJob: Job? = null
     private var huntJob: Job? = null
     private var headingJob: Job? = null
     private var wifiJob: Job? = null
@@ -113,6 +131,88 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             }.onFailure { e ->
                 _state.value = ScanState.Failed(e.message ?: "Scan fehlgeschlagen")
                 say("Scan fehlgeschlagen.")
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Bericht
+    fun setSite(value: String) { _site.value = value }
+
+    fun setReportNote(value: String) { _reportNote.value = value }
+
+    // ------------------------------------------------------------------ Geschwindigkeit
+    fun setCustomUrl(value: String) { _customUrl.value = value }
+
+    /**
+     * Misst gegen das gewählte Ziel.
+     *
+     * Die Reihenfolge ist Absicht: erst Antwortzeit und Schwankung, dann der Durchsatz. Ein
+     * laufender Download verfälscht die Antwortzeit, also wird sie vorher gemessen.
+     */
+    fun runSpeed(target: SpeedTargetKind) {
+        if (speedJob?.isActive == true) return
+        val gateway = gatewayIp()
+        if (target == SpeedTargetKind.Gateway && gateway == null) {
+            _speed.update { it.copy(error = "Keine Standardroute gefunden.") }
+            return
+        }
+        if (target == SpeedTargetKind.Custom && _customUrl.value.isBlank()) {
+            _speed.update { it.copy(error = "Erst eine Adresse für die Testdatei eintragen.") }
+            return
+        }
+        speedJob = viewModelScope.launch {
+            _speed.update { it.copy(running = true, step = "beginnt …", error = null, partial = null) }
+            runCatching {
+                when (target) {
+                    SpeedTargetKind.Gateway -> {
+                        _speed.update { it.copy(step = "Antwortzeit zum Gateway") }
+                        val latency = SpeedTest.latency(gateway!!) { n ->
+                            _speed.update { it.copy(step = "Antwortzeit zum Gateway ($n von 10)") }
+                        }
+                        SpeedResult(target, "Gateway $gateway", latency, null, null, null)
+                    }
+                    SpeedTargetKind.Internet -> {
+                        _speed.update { it.copy(step = "Antwortzeit ins Internet") }
+                        val latency = SpeedTest.latency("one.one.one.one") { n ->
+                            _speed.update { it.copy(step = "Antwortzeit ins Internet ($n von 10)") }
+                        }
+                        _speed.update { it.copy(step = "Namensauflösung") }
+                        val dns = SpeedTest.dns()
+                        _speed.update { it.copy(step = "Download") }
+                        val down = SpeedTest.download(SpeedTest.DEFAULT_DOWNLOAD) { mbit ->
+                            _speed.update { it.copy(step = "Download %.1f MBit/s".format(mbit)) }
+                        }
+                        _speed.update { it.copy(step = "Upload") }
+                        val up = SpeedTest.upload(SpeedTest.DEFAULT_UPLOAD) { mbit ->
+                            _speed.update { it.copy(step = "Upload %.1f MBit/s".format(mbit)) }
+                        }
+                        SpeedResult(target, "Internet", latency, dns, down, up)
+                    }
+                    SpeedTargetKind.Custom -> {
+                        val url = _customUrl.value
+                        val host = runCatching { java.net.URL(url).host }.getOrNull()
+                        _speed.update { it.copy(step = "Antwortzeit") }
+                        val latency = host?.let { SpeedTest.latency(it) }
+                        _speed.update { it.copy(step = "Download") }
+                        val down = SpeedTest.download(url) { mbit ->
+                            _speed.update { it.copy(step = "Download %.1f MBit/s".format(mbit)) }
+                        }
+                        SpeedResult(target, host ?: "Eigene Datei", latency, null, down, null)
+                    }
+                }
+            }.onSuccess { result ->
+                _speed.update {
+                    it.copy(
+                        running = false, step = null, partial = null,
+                        history = (listOf(result) + it.history).take(10),
+                    )
+                }
+                say("Messung fertig.")
+            }.onFailure { e ->
+                _speed.update {
+                    it.copy(running = false, step = null, error = e.message ?: "Messung fehlgeschlagen")
+                }
+                say("Messung fehlgeschlagen.")
             }
         }
     }

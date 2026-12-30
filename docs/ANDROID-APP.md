@@ -24,10 +24,12 @@ Die App hat unten vier Tabs. Was zusammengehört, liegt im selben Tab als Unterb
 | **WLAN** | Verbindung | Eigene Verbindung: Signal, Kanal, Rate, dBm-Legende |
 | | Funknetze | Alle SSIDs mit ihren Access Points, Kanal, Breite, Verschlüsselung |
 | | Optimierung | Empfehlungen aus den Messwerten, je mit UniFi- und Huawei-Einstellung |
+| | Tempo | Antwortzeit, Schwankung, Verlust, Durchsatz und geschätzte Sprachqualität |
 | | Orten | Einen Access Point suchen: Nullmessung, Richtungspfeil, wärmer/kälter (siehe unten) |
 | **Plan** | – | Grundriss aufnehmen und Messpunkte darauf setzen (siehe unten) |
 | **Befunde** | Liste | Auffällige Dienste aus dem Scan, nach Dringlichkeit |
 | | Zugänge | SNMP-Communities pflegen und prüfen, wer darauf antwortet |
+| | Bericht | Alles Gemessene als PDF, auf dem Gerät erzeugt |
 
 ---
 
@@ -169,6 +171,64 @@ echten Agenten auf `127.0.0.1` (net-snmp genügt): GETBULK-Kodierung, Abbruch am
 Zweiges, Tabellenindizes, OID-Teile über 127 (die LLDP-OID beginnt mit `1.0.8802`) und
 vorzeichenlose Zahlen. Läuft kein Agent, werden diese Tests übersprungen statt rot.
 
+`speed/SpeedTestTest.kt` misst gegen einen eigenen HTTP-Server im Test und prüft, dass die
+Durchsatzrechnung zu den gezählten Bytes passt, dass ein nicht erreichbares Ziel einen Fehler
+meldet statt abzustürzen, und dass Verluste gezählt werden. `speed/MosTest.kt` prüft die
+Schätzung der Sprachqualität: Laufzeit, Schwankung und Verlust müssen den Wert drücken, und er
+muss im Bereich 1 bis 4,5 bleiben.
+
+Alle Tests laufen mit `./gradlew testDebugUnitTest` und in der CI.
+
+---
+
+## Geschwindigkeit messen (Tab WLAN → Tempo)
+
+Drei Ziele, weil die Antwort auf „das Netz ist langsam" davon abhängt, wo gemessen wird:
+
+| Ziel | Gemessen wird | Wofür |
+| --- | --- | --- |
+| **Gateway** | Antwortzeit, Schwankung, Verlust | Hängt es am Funk oder am Hausnetz? |
+| **Internet** | dazu Namensauflösung, Download und Upload | Wie schnell ist die Leitung nach draußen? |
+| **Eigene Datei** | Antwortzeit und Download | Hausnetz messen, ohne dass Daten nach draußen gehen |
+
+**Eigene Datei** ist der Weg für den Kundentermin: eine große Datei auf dem NAS oder auf dem
+Wachtl-Server als Adresse eintragen, dann läuft die Messung im Haus. Der Internet-Test lädt
+Zufallsdaten von `speed.cloudflare.com`; aus dem Kundennetz verlässt dabei nichts das Gerät
+außer der Verbindung selbst.
+
+### Was die Zahlen bedeuten – und was nicht
+
+* **Antwortzeit ist kein Ping.** Android lässt eine App keine ICMP-Pakete senden. Gemessen wird
+  die Dauer eines TCP-Verbindungsaufbaus. Das ist etwas mehr als ein Ping, weil die Gegenseite
+  die Verbindung annehmen muss; als Vergleichswert über die Zeit und zwischen Strecken taugt es.
+* **Die erste Sekunde zählt nicht.** Fenstergröße und Funkrate pendeln sich erst ein; wer sie
+  mitmisst, misst zu langsam.
+* **Sprachqualität ist eine Schätzung**, nach dem vereinfachten E-Modell (ITU-T G.107) aus
+  Laufzeit, Schwankung und Verlust. Kein gemessener Anruf, aber die übliche Grundlage dafür, ob
+  eine Telefonanlage über diese Strecke läuft. Ab 4,0 gut, unter 3,1 nicht brauchbar.
+* **Der Durchsatz ist der des Handys an diesem Punkt**, nicht der des Anschlusses. Ein Handy mit
+  2×2-Funk auf 80 MHz kommt nicht über rund 600 MBit/s brutto, egal was am Hausanschluss hängt.
+
+---
+
+## PDF-Bericht (Tab Befunde → Bericht)
+
+Der Bericht entsteht **auf dem Gerät**, ohne Fremdpaket und ohne dass Daten das Handy verlassen.
+Gespeichert wird über die Dateiauswahl des Systems, deshalb braucht die App keine
+Speicherberechtigung.
+
+Vor dem Erzeugen zeigt der Bildschirm, was im Bericht landen wird und was fehlt – so sieht man
+noch beim Kunden, was nachzumessen ist, statt es hinterher zu vermissen.
+
+**Inhalt:** Deckblatt mit Kunde, Standort und Bemerkung · Auf einen Blick · Befunde nach
+Dringlichkeit · Geräteliste mit offenen Diensten und Herkunft der Einstufung · Ports und VLANs je
+Switch samt Lücken · WLAN mit Funknetzen und Empfehlungen (je mit UniFi- und Huawei-Einstellung)
+· Geschwindigkeitsmessungen · ein Abschnitt zum Zustandekommen, der auch sagt, was das Handy
+nicht kann.
+
+Gesetzt wird mit `PdfDocument` und `StaticLayout` aus Android selbst; der Satzspiegel steht in
+`report/Page.kt`. A4, Seitenzahlen, Umbruch vor zu langen Abschnitten.
+
 ---
 
 ## Berechtigungen
@@ -231,8 +291,10 @@ Zugangs-Bereich umgesetzt ist, und auch dann nur nach ausdrücklicher Freigabe.
 | Topologie-Baum aus echten Daten | fertig |
 | Port- und VLAN-Zuordnung über Bridge-MIB, Q-BRIDGE und LLDP | fertig |
 | SNMPv3 | offen |
-| Speedtest, Sprachtest (MOS) | offen |
-| PDF-Bericht | offen |
+| Geschwindigkeit: Antwortzeit, Schwankung, Verlust, Durchsatz | fertig |
+| Sprachqualität geschätzt (E-Modell) | fertig |
+| PDF-Bericht | fertig |
+| Messung gegen den Wachtl-Server mit Anmeldung | offen |
 
 ---
 
