@@ -1,0 +1,68 @@
+package de.wachtl.scan.wifi
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.wifi.ScanResult
+import android.net.wifi.WifiManager
+import android.os.Build
+import androidx.core.content.ContextCompat
+
+/**
+ * Liest die WLAN-Scan-Ergebnisse von Android.
+ *
+ * Android begrenzt aktive Scans im Vordergrund auf vier in zwei Minuten. Die Liste, die das
+ * System zuletzt gefüllt hat, lässt sich dagegen jederzeit lesen – darum zuerst lesen und
+ * nur bei Bedarf einen neuen Scan anstoßen.
+ */
+object WifiScanner {
+
+    /** Berechtigungen, die für Scan-Ergebnisse nötig sind. */
+    fun requiredPermissions(): Array<String> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES, Manifest.permission.ACCESS_FINE_LOCATION)
+        } else {
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+
+    fun hasPermission(context: Context): Boolean =
+        requiredPermissions().any {
+            ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+        }
+
+    /** Zuletzt bekannte Umgebung. Leer, wenn die Berechtigung fehlt. */
+    @Suppress("MissingPermission")
+    fun lastResults(context: Context): List<Ap> {
+        if (!hasPermission(context)) return emptyList()
+        val wm = context.applicationContext.getSystemService(WifiManager::class.java) ?: return emptyList()
+        return runCatching { wm.scanResults }.getOrDefault(emptyList()).map { it.toAp() }
+    }
+
+    /** Stößt einen neuen Scan an. Android darf das ablehnen; dann bleiben die alten Werte stehen. */
+    @Suppress("DEPRECATION", "MissingPermission")
+    fun requestScan(context: Context): Boolean {
+        if (!hasPermission(context)) return false
+        val wm = context.applicationContext.getSystemService(WifiManager::class.java) ?: return false
+        return runCatching { wm.startScan() }.getOrDefault(false)
+    }
+
+    private fun ScanResult.toAp(): Ap {
+        val name = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) wifiSsid?.toString()?.trim('"').orEmpty()
+        else @Suppress("DEPRECATION") SSID.orEmpty()
+        return Ap(
+            ssid = name,
+            bssid = BSSID.orEmpty(),
+            freqMhz = frequency,
+            rssi = level,
+            widthMhz = when (channelWidth) {
+                ScanResult.CHANNEL_WIDTH_20MHZ -> 20
+                ScanResult.CHANNEL_WIDTH_40MHZ -> 40
+                ScanResult.CHANNEL_WIDTH_80MHZ -> 80
+                ScanResult.CHANNEL_WIDTH_160MHZ -> 160
+                ScanResult.CHANNEL_WIDTH_80MHZ_PLUS_MHZ -> 160
+                else -> 20
+            },
+            capabilities = capabilities.orEmpty(),
+        )
+    }
+}
