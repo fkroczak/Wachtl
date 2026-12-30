@@ -24,7 +24,11 @@ import de.wachtl.scan.model.ScanState
 import de.wachtl.scan.ui.*
 import de.wachtl.scan.wifi.Ap
 import de.wachtl.scan.wifi.HuntTarget
+import de.wachtl.scan.report.PdfReport
+import de.wachtl.scan.report.ReportData
+import de.wachtl.scan.wifi.WifiAdvisor
 import de.wachtl.scan.wifi.WifiScanner
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -55,8 +59,8 @@ private val TABS = Tab.entries.map { it.label to it.icon }
 
 private fun segmentsOf(tab: Tab): List<String> = when (tab) {
     Tab.Netz -> listOf("Geräte", "Topologie")
-    Tab.Wlan -> listOf("Verbindung", "Funknetze", "Optimierung")
-    Tab.Befunde -> listOf("Liste", "Zugänge")
+    Tab.Wlan -> listOf("Verbindung", "Funknetze", "Optimierung", "Tempo")
+    Tab.Befunde -> listOf("Liste", "Zugänge", "Bericht")
     else -> emptyList()
 }
 
@@ -68,6 +72,12 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
     val hunt by vm.hunt.collectAsStateWithLifecycle()
     val communities by vm.communities.collectAsStateWithLifecycle()
     val topology by vm.topology.collectAsStateWithLifecycle()
+    val speed by vm.speed.collectAsStateWithLifecycle()
+    val customUrl by vm.customUrl.collectAsStateWithLifecycle()
+    val site by vm.site.collectAsStateWithLifecycle()
+    val reportNote by vm.reportNote.collectAsStateWithLifecycle()
+    var exporting by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val note by vm.note.collectAsStateWithLifecycle()
     val plan by planVm.ui.collectAsStateWithLifecycle()
 
@@ -91,6 +101,35 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
     val imagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri -> uri?.let { planVm.pickImage(it) } }
+
+    // Speichern über die Systemauswahl: kein Zugriff auf den Speicher nötig.
+    val pdfPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        if (uri == null) {
+            vm.say("Nicht gespeichert.")
+        } else {
+            exporting = true
+            scope.launch {
+                val data = ReportData(
+                    site = site,
+                    note = reportNote,
+                    scan = scan,
+                    findings = findingsFrom((scan as? ScanState.Done)?.devices.orEmpty()),
+                    topology = topology,
+                    wifiInfo = wifi.info,
+                    aps = wifi.aps,
+                    advice = WifiAdvisor.advise(wifi.aps, wifi.info?.ssid, wifi.info?.rssi),
+                    speed = speed.history,
+                    planPoints = plan.plan?.points?.size ?: 0,
+                )
+                PdfReport.write(context, uri, data)
+                    .onSuccess { vm.say("Bericht gespeichert.") }
+                    .onFailure { vm.say(it.message ?: "Bericht ließ sich nicht schreiben.") }
+                exporting = false
+            }
+        }
+    }
 
     val askPermission: () -> Unit = {
         permissionLauncher.launch(WifiScanner.requiredPermissions())
@@ -185,7 +224,9 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
         hunting -> "Zurück" to { vm.stopHunt() }
         tab == Tab.Netz && segment == 1 -> "Lesen" to { vm.readTopology() }
         tab == Tab.Netz -> "Scannen" to { vm.scan() }
+        tab == Tab.Wlan && segment == 3 -> null
         tab == Tab.Wlan && segment > 0 -> "Scannen" to { vm.scanWifi() }
+        tab == Tab.Befunde && segment == 2 -> null
         tab == Tab.Befunde -> "Scannen" to { vm.scan() }
         else -> null
     }
@@ -243,12 +284,19 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
                         onOpenSettings = openSettings,
                         onHunt = huntAp,
                     )
-                    else -> OptimierungScreen(
+                    2 -> OptimierungScreen(
                         aps = wifi.aps,
                         info = wifi.info,
                         blocker = wifi.blocker,
                         onRequestPermission = askPermission,
                         onOpenSettings = openSettings,
+                    )
+                    else -> SpeedScreen(
+                        state = speed,
+                        gateway = gateway,
+                        customUrl = customUrl,
+                        onCustomUrl = { vm.setCustomUrl(it) },
+                        onRun = { vm.runSpeed(it) },
                     )
                 }
                 tab == Tab.Plan -> PlanScreen(
@@ -264,7 +312,22 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
                     onSsid = { planVm.setSsid(it) },
                     onReset = { planVm.reset() },
                 )
-                else -> if (segment == 0) BefundeScreen(scan) else ZugaengeScreen(
+                segment == 0 -> BefundeScreen(scan)
+                segment == 2 -> BerichtScreen(
+                    scan = scan,
+                    topology = topology,
+                    aps = wifi.aps,
+                    advice = WifiAdvisor.advise(wifi.aps, wifi.info?.ssid, wifi.info?.rssi),
+                    speed = speed.history,
+                    planPoints = plan.plan?.points?.size ?: 0,
+                    site = site,
+                    note = reportNote,
+                    busy = exporting,
+                    onSite = { vm.setSite(it) },
+                    onNote = { vm.setReportNote(it) },
+                    onExport = { pdfPicker.launch(PdfReport.suggestedName(site)) },
+                )
+                else -> ZugaengeScreen(
                     state = scan,
                     communities = communities,
                     busy = scanning,
