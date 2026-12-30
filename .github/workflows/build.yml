@@ -45,7 +45,8 @@ jobs:
     # Blockierend: Playwright/axe und Lighthouse-Assertions mit Stufe "error". Nur Hinweis: Lesbarkeit.
     # Playwright und Lighthouse laufen parallel auf je eigenem Runner mit eigenem Server (halbiert die Dauer).
     name: UI-Qualität (${{ matrix.suite }})
-    runs-on: ubuntu-latest
+    # fest auf 24.04: Playwright bringt für ubuntu-latest (26.04) noch kein Chromium mit
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
