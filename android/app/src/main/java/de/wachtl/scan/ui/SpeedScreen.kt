@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
@@ -49,8 +50,12 @@ fun SpeedScreen(
     customUrl: String,
     onCustomUrl: (String) -> Unit,
     onRun: (SpeedTargetKind) -> Unit,
+    pingTargets: List<String>,
+    onPing: (String) -> Unit,
+    onForgetPing: (String) -> Unit,
 ) {
     var url by remember(customUrl) { mutableStateOf(customUrl) }
+    var host by remember { mutableStateOf("") }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(W.Pad),
@@ -89,6 +94,48 @@ fun SpeedScreen(
                 else "Download von $url",
                 enabled = url.isNotBlank() && !state.running,
             ) { onRun(SpeedTargetKind.Custom) }
+        }
+
+        Card {
+            Text("Eigene Ziele anpingen", color = W.Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Name oder Adresse, optional mit Port: drucker.local, 192.168.1.10, " +
+                    "nas:5001. Ohne Port sucht die App selbst einen offenen Dienst.",
+                color = W.Muted, fontSize = 13.sp, lineHeight = 19.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = host,
+                    onValueChange = { host = it.trim() },
+                    singleLine = true,
+                    label = { Text("Ziel") },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go,
+                    ),
+                    keyboardActions = KeyboardActions(onGo = {
+                        if (host.isNotBlank() && !state.running) onPing(host)
+                    }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                PrimaryButton("Pingen", enabled = host.isNotBlank() && !state.running) { onPing(host) }
+            }
+            if (pingTargets.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text("Zuletzt", color = W.Muted, fontSize = 12.sp)
+                Spacer(Modifier.height(4.dp))
+                pingTargets.forEach { t ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(t, color = W.Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f))
+                        SecondaryButton("erneut", enabled = !state.running) { onPing(t) }
+                        SecondaryButton("×") { onForgetPing(t) }
+                    }
+                }
+            }
         }
 
         Card {
@@ -199,9 +246,13 @@ private fun ResultBody(result: SpeedResult) {
             Spacer(Modifier.height(6.dp))
             Text(
                 "bester $best ms · schlechtester ${latency.worst} ms · " +
-                    "${latency.samples.size} von ${latency.attempts} Versuchen",
+                    "${latency.samples.size} von ${latency.attempts} Versuchen" +
+                    (latency.via?.let { " · über $it" } ?: ""),
                 color = W.Muted, fontSize = 11.sp,
             )
+        } ?: latency.via?.let {
+            Spacer(Modifier.height(6.dp))
+            Text("keine Antwort · $it", color = W.Bad, fontSize = 11.sp)
         }
     }
     result.mos?.let { mos ->

@@ -102,6 +102,7 @@ fun FunknetzeScreen(
     diagnosis: WifiScanner.Diagnosis?,
     cooldownMs: Long,
     ageMs: Long?,
+    info: WifiInfoSnapshot?,
     onRequestPermission: () -> Unit,
     onOpenSettings: (WifiScanner.Blocker) -> Unit,
     onHunt: (Ap) -> Unit,
@@ -114,7 +115,13 @@ fun FunknetzeScreen(
         EmptyWithDiagnosis(scanning, diagnosis, onRequestPermission)
         return
     }
-    val nets = WifiAdvisor.networks(aps)
+    val ownSsid = info?.ssid
+    // Das verbundene Funkmodul: stärkster AP derselben SSID auf derselben Frequenz.
+    val ownBssid = aps.filter { info != null && it.ssid == info.ssid && it.freqMhz == info.freqMhz }
+        .maxByOrNull { it.rssi }?.bssid
+    val colors = NetColors.of(aps, ownSsid)
+    // Das verbundene Netz steht oben, dann nach Stärke.
+    val nets = WifiAdvisor.networks(aps).sortedByDescending { it.ssid == ownSsid }
     val deviceCount = aps.map { it.deviceId }.distinct().size
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -139,9 +146,14 @@ fun FunknetzeScreen(
             Card(
                 modifier = if (single) Modifier.clickable { onHunt(n.strongest) } else Modifier
             ) {
+                val own = n.ssid == ownSsid
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(n.ssid, color = W.Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    Box(Modifier.width(5.dp).height(20.dp).clip(RoundedCornerShape(3.dp))
+                        .background(colors[n.ssid] ?: NetColors.Hidden))
+                    Text(n.ssid, color = if (own) NetColors.Own else W.Ink, fontSize = 15.sp,
+                        fontWeight = if (own) FontWeight.Black else FontWeight.Bold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    if (own) Badge("verbunden", NetColors.Own, W.InfoBg)
                     Text("${n.strongest.rssi} dBm",
                         color = colorFor(n.strongest.rssi), fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
@@ -158,7 +170,7 @@ fun FunknetzeScreen(
                         Spacer(Modifier.height(10.dp))
                         Text("AP …${ap.label.takeLast(5)}", color = W.Ink, fontSize = 12.sp,
                             fontWeight = FontWeight.Bold)
-                        ap.radios.forEach { radio -> RadioRow(radio) { onHunt(radio) } }
+                        ap.radios.forEach { radio -> RadioRow(radio, radio.bssid == ownBssid) { onHunt(radio) } }
                     }
                 }
             }
@@ -168,15 +180,20 @@ fun FunknetzeScreen(
 
 /** Eine Zeile für ein Funkmodul (ein Band) eines Access Points, antippbar zum Orten. */
 @Composable
-private fun RadioRow(radio: Ap, onHunt: () -> Unit) {
+private fun RadioRow(radio: Ap, connected: Boolean, onHunt: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable { onHunt() }.heightIn(min = W.Touch)
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(radio.band.label, color = W.Muted, fontSize = 12.sp, modifier = Modifier.width(60.dp))
-        Text("Kanal ${radio.channel} · ${radio.widthMhz} MHz", color = W.Muted, fontSize = 12.sp,
+        Text(radio.band.label, color = if (connected) NetColors.Own else W.Muted, fontSize = 12.sp,
+            fontWeight = if (connected) FontWeight.Bold else FontWeight.Normal,
+            modifier = Modifier.width(60.dp))
+        Text(
+            "Kanal ${radio.channel} · ${radio.widthMhz} MHz" + if (connected) " · verbunden" else "",
+            color = if (connected) NetColors.Own else W.Muted, fontSize = 12.sp,
+            fontWeight = if (connected) FontWeight.Bold else FontWeight.Normal,
             modifier = Modifier.weight(1f))
         Text("${radio.rssi} dBm", color = colorFor(radio.rssi), fontSize = 12.sp,
             fontWeight = FontWeight.Bold)

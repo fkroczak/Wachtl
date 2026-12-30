@@ -8,6 +8,7 @@ enum class SpeedTargetKind(val label: String) {
     Gateway("Gateway"),
     Internet("Internet"),
     Custom("Eigene Datei"),
+    Host("Eigenes Ziel"),
 }
 
 /** Antwortzeiten einer Strecke. */
@@ -15,6 +16,8 @@ data class Latency(
     val samples: List<Int>,
     val lostCount: Int,
     val attempts: Int,
+    /** Wie gemessen wurde, etwa "TCP-Port 443" – oder warum nicht. */
+    val via: String? = null,
 ) {
     val median: Int? get() = samples.sorted().getOrNull(samples.size / 2)
     val best: Int? get() = samples.minOrNull()

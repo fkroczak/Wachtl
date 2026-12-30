@@ -77,6 +77,7 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
     val probeDefaults by vm.probeDefaults.collectAsStateWithLifecycle()
     val speed by vm.speed.collectAsStateWithLifecycle()
     val customUrl by vm.customUrl.collectAsStateWithLifecycle()
+    val pingTargets by vm.pingTargets.collectAsStateWithLifecycle()
     val site by vm.site.collectAsStateWithLifecycle()
     val reportNote by vm.reportNote.collectAsStateWithLifecycle()
     var exporting by remember { mutableStateOf(false) }
@@ -297,6 +298,7 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
                         diagnosis = wifi.diagnosis,
                         cooldownMs = wifi.scanCooldownMs,
                         ageMs = wifi.ageMs,
+                        info = wifi.info,
                         onRequestPermission = askPermission,
                         onOpenSettings = openSettings,
                         onHunt = huntAp,
@@ -321,6 +323,9 @@ fun App(vm: ScanViewModel = viewModel(), planVm: PlanViewModel = viewModel()) {
                         customUrl = customUrl,
                         onCustomUrl = { vm.setCustomUrl(it) },
                         onRun = { vm.runSpeed(it) },
+                        pingTargets = pingTargets,
+                        onPing = { vm.ping(it) },
+                        onForgetPing = { vm.forgetPing(it) },
                     )
                 }
                 tab == Tab.Plan -> PlanScreen(

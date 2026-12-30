@@ -49,6 +49,8 @@ fun SpectrumScreen(
     // Das Funkmodul, mit dem das Handy verbunden ist – wird im Diagramm hervorgehoben.
     val ownBssid = aps.filter { info != null && it.ssid == info.ssid && it.freqMhz == info.freqMhz }
         .maxByOrNull { it.rssi }?.bssid
+    val ownSsid = info?.ssid
+    val colors = NetColors.of(aps, ownSsid)
     val bands = Band.entries.filter { band -> aps.any { it.band == band } }
 
     LazyColumn(
@@ -67,21 +69,25 @@ fun SpectrumScreen(
                         color = W.Muted, fontSize = 12.sp)
                 }
                 Spacer(Modifier.height(10.dp))
-                BandSpectrum(onBand, ownBssid)
+                BandSpectrum(onBand, ownBssid, ownSsid, colors)
                 Spacer(Modifier.height(10.dp))
-                // Kurze Legende: welcher Kanal von wem, stärkster zuerst.
-                onBand.sortedByDescending { it.rssi }.take(6).forEach { ap ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                // Legende: Farbe je Netz, das verbundene Funkmodul fett und markiert.
+                onBand.sortedByDescending { it.rssi }.take(12).forEach { ap ->
+                    val connected = ap.bssid == ownBssid
+                    val color = colors[ap.ssid] ?: NetColors.Hidden
+                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(10.dp).padding(1.dp)) {
-                            Canvas(Modifier.fillMaxSize()) {
-                                drawRect(if (ap.bssid == ownBssid) W.Blue else Color(0xFF9AA0A6))
-                            }
+                        Box(Modifier.size(12.dp)) {
+                            Canvas(Modifier.fillMaxSize()) { drawRect(color) }
                         }
-                        Text(ap.ssid.ifBlank { "verstecktes Netz" }, color = W.Ink, fontSize = 12.sp,
-                            modifier = Modifier.weight(1f), fontWeight = FontWeight.Bold)
-                        Text("Kanal ${ap.channel} · ${ap.widthMhz} MHz", color = W.Muted, fontSize = 12.sp)
+                        Text(ap.ssid.ifBlank { "verstecktes Netz" },
+                            color = if (connected) NetColors.Own else W.Ink, fontSize = 12.sp,
+                            modifier = Modifier.weight(1f),
+                            fontWeight = if (connected) FontWeight.Black else FontWeight.Bold,
+                            maxLines = 1)
+                        if (connected) Badge("verbunden", NetColors.Own, W.InfoBg)
+                        Text("K${ap.channel} · ${ap.widthMhz} MHz", color = W.Muted, fontSize = 12.sp)
                         Text("${ap.rssi} dBm", color = colorForRssi(ap.rssi), fontSize = 12.sp,
                             fontWeight = FontWeight.Bold)
                     }
@@ -104,8 +110,12 @@ private const val TOP_DBM = -30f
 private const val FLOOR_DBM = -95f
 
 @Composable
-private fun BandSpectrum(aps: List<Ap>, ownBssid: String?) {
-    val muted = Color(0xFF9AA0A6)
+private fun BandSpectrum(
+    aps: List<Ap>,
+    ownBssid: String?,
+    ownSsid: String?,
+    colors: Map<String, Color>,
+) {
     val grid = Color(0xFFE4E7EB)
     val axisText = W.Muted.toArgb()
 
@@ -143,10 +153,15 @@ private fun BandSpectrum(aps: List<Ap>, ownBssid: String?) {
             )
         }
 
-        // Jeder AP als Glocke (Trapez) über seinem Kanal.
-        aps.sortedBy { it.rssi }.forEach { ap ->
-            val own = ap.bssid == ownBssid
-            val color = if (own) W.Blue else muted
+        // Jeder AP als Glocke (Trapez) über seinem Kanal. Reihenfolge: fremde Netze zuerst,
+        // dann das eigene, das verbundene Funkmodul ganz oben – sonst verdecken es die Nachbarn.
+        val ordered = aps.sortedWith(
+            compareBy<Ap>({ it.bssid == ownBssid }, { it.ssid == ownSsid }, { it.rssi })
+        )
+        ordered.forEach { ap ->
+            val connected = ap.bssid == ownBssid
+            val ownNet = ap.ssid == ownSsid && ownSsid != null
+            val color = colors[ap.ssid] ?: NetColors.Hidden
             val centerF = ap.freqMhz.toFloat()
             val halfF = ap.widthMhz / 2f
             val base = plotH
@@ -161,9 +176,30 @@ private fun BandSpectrum(aps: List<Ap>, ownBssid: String?) {
                 lineTo(xr, base)
                 close()
             }
-            drawPath(path, color.copy(alpha = if (own) 0.22f else 0.12f))
-            drawPath(path, color.copy(alpha = if (own) 0.9f else 0.5f),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(width = if (own) 2.2f else 1.3f))
+            val fillAlpha = when {
+                connected -> 0.40f
+                ownNet -> 0.18f
+                else -> 0.14f
+            }
+            val strokeWidth = when {
+                connected -> 3.5f * density
+                ownNet -> 1.8f * density
+                else -> 1.4f * density
+            }
+            drawPath(path, color.copy(alpha = fillAlpha))
+            drawPath(path, color.copy(alpha = if (connected || ownNet) 1f else 0.85f),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeWidth))
+            if (connected) {
+                val labelPaint2 = Paint().apply {
+                    this.color = NetColors.Own.toArgb(); textSize = 10f * density
+                    isAntiAlias = true; isFakeBoldText = true
+                    textAlign = Paint.Align.CENTER
+                }
+                drawContext.canvas.nativeCanvas.drawText(
+                    "verbunden", (xl + xr) / 2, (peak - 5f * density).coerceAtLeast(10f * density),
+                    labelPaint2,
+                )
+            }
         }
     }
 }

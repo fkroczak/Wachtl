@@ -168,6 +168,37 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------------ Geschwindigkeit
     fun setCustomUrl(value: String) { _customUrl.value = value }
 
+    private val _pingTargets = MutableStateFlow<List<String>>(emptyList())
+    /** Zuletzt angepingte eigene Ziele, neuestes zuerst; nur für diese Sitzung. */
+    val pingTargets: StateFlow<List<String>> = _pingTargets.asStateFlow()
+
+    fun forgetPing(target: String) { _pingTargets.update { it - target } }
+
+    /** Pingt ein eigenes Ziel (Name, IP oder host:port) zehnmal. */
+    fun ping(raw: String) {
+        val target = raw.trim()
+        if (target.isBlank() || speedJob?.isActive == true) return
+        _pingTargets.update { (listOf(target) + (it - target)).take(8) }
+        speedJob = viewModelScope.launch {
+            _speed.update { it.copy(running = true, step = "Ping $target", error = null, partial = null) }
+            say("Ping $target gestartet")
+            runCatching {
+                SpeedTest.ping(target) { n ->
+                    _speed.update { it.copy(step = "Ping $target ($n von 10)") }
+                }
+            }.onSuccess { latency ->
+                val result = SpeedResult(SpeedTargetKind.Host, "Ping $target", latency, null, null, null)
+                _speed.update {
+                    it.copy(running = false, step = null, history = (listOf(result) + it.history).take(10))
+                }
+                say(if (latency.samples.isEmpty()) "$target antwortet nicht" else "Ping fertig: ${latency.median} ms")
+            }.onFailure { e ->
+                _speed.update { it.copy(running = false, step = null, error = e.message ?: "Ping fehlgeschlagen") }
+                say("Ping fehlgeschlagen.")
+            }
+        }
+    }
+
     /**
      * Misst gegen das gewählte Ziel.
      *
@@ -224,6 +255,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         SpeedResult(target, host ?: "Eigene Datei", latency, null, down, null)
                     }
+                    SpeedTargetKind.Host -> error("Eigene Ziele laufen über ping()")
                 }
             }.onSuccess { result ->
                 _speed.update {

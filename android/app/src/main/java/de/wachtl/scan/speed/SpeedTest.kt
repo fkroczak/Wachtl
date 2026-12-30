@@ -2,6 +2,9 @@ package de.wachtl.scan.speed
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.async
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.InetAddress
@@ -46,7 +49,7 @@ object SpeedTest {
         onStep: (Int) -> Unit = {},
     ): Latency = withContext(Dispatchers.IO) {
         val port = ports.firstOrNull { probe(host, it) }
-            ?: return@withContext Latency(emptyList(), count, count)
+            ?: return@withContext Latency(emptyList(), count, count, via = "kein offener TCP-Port")
         val samples = ArrayList<Int>()
         var lost = 0
         repeat(count) { index ->
@@ -56,7 +59,58 @@ object SpeedTest {
             val ms = ((System.nanoTime() - start) / 1_000_000).toInt()
             if (ok) samples.add(ms) else lost++
         }
-        Latency(samples, lost, count)
+        Latency(samples, lost, count, via = "TCP-Port $port")
+    }
+
+    /** Ports, auf denen ein Ziel ohne Portangabe gesucht wird: gängige Dienste im LAN. */
+    val PING_PORTS = listOf(443, 80, 22, 53, 445, 8080, 8443, 9100, 3389, 554)
+
+    /**
+     * Pingt ein frei eingetragenes Ziel: `host`, `IP` oder `host:port`.
+     *
+     * Android lässt keine ICMP-Pakete zu, gemessen wird der TCP-Verbindungsaufbau. Ohne
+     * Portangabe sucht die App erst parallel einen offenen Port aus [PING_PORTS]. Hat das Ziel
+     * keinen, misst sie über die Erreichbarkeitsprüfung des Systems – ungenauer, aber besser
+     * als nichts.
+     */
+    suspend fun ping(target: String, count: Int = 10, onStep: (Int) -> Unit = {}): Latency =
+        withContext(Dispatchers.IO) {
+            val (host, port) = parseTarget(target)
+            val resolved = runCatching { InetAddress.getByName(host) }.getOrNull()
+                ?: return@withContext Latency(emptyList(), count, count, via = "Name nicht auflösbar")
+            val ip = resolved.hostAddress ?: host
+            val found = port ?: coroutineScope {
+                PING_PORTS.map { p -> async { p.takeIf { probe(ip, p) } } }.awaitAll()
+            }.firstOrNull { it != null }
+            if (found != null) return@withContext latency(ip, listOf(found), count, onStep)
+
+            // Kein offener Port: über die Erreichbarkeitsprüfung des Systems messen.
+            val samples = ArrayList<Int>()
+            var lost = 0
+            repeat(count) { index ->
+                onStep(index + 1)
+                val start = System.nanoTime()
+                val ok = runCatching { resolved.isReachable(CONNECT_TIMEOUT_MS) }.getOrDefault(false)
+                val ms = ((System.nanoTime() - start) / 1_000_000).toInt()
+                if (ok) samples.add(ms) else lost++
+            }
+            Latency(samples, lost, count, via = "Erreichbarkeitsprüfung (kein offener Port)")
+        }
+
+    /** `host`, `host:port` oder `[v6]:port` in Name und Port zerlegen. */
+    fun parseTarget(target: String): Pair<String, Int?> {
+        val t = target.trim().removePrefix("http://").removePrefix("https://").substringBefore("/")
+        if (t.startsWith("[")) {
+            val host = t.substringAfter("[").substringBefore("]")
+            val port = t.substringAfter("]:", "").toIntOrNull()
+            return host to port
+        }
+        // Mehr als ein Doppelpunkt ohne Klammern: IPv6 ohne Port
+        if (t.count { it == ':' } == 1) {
+            val port = t.substringAfter(":").toIntOrNull()?.takeIf { it in 1..65535 }
+            if (port != null) return t.substringBefore(":") to port
+        }
+        return t to null
     }
 
     private fun probe(host: String, port: Int): Boolean = runCatching {
